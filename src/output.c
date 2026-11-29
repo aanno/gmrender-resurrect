@@ -221,6 +221,10 @@ int output_get_position(gint64 *track_dur, gint64 *track_pos) {
 	return -1;
 }
 
+void output_set_volume_callback(output_volume_cb_t callback) {
+	if (output_module && output_module->set_volume_callback)
+		output_module->set_volume_callback(callback);
+}
 int output_get_volume(float *value) {
 	if (output_module && output_module->get_volume) {
 		return output_module->get_volume(value);

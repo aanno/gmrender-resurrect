@@ -776,6 +776,19 @@ struct service *upnp_control_get_service(void) {
 	return &control_service_;
 }
 
+// The output changed its volume or mute by itself (PoC: a Snapcast controller
+// or the desktop's mixer, in a session, output_gstreamer.c): show it, so that
+// control points follow (LastChange, sent when the service is unlocked).
+static void volume_changed_by_output(float fraction, int mute) {
+	service_lock();
+	if (fraction > 0)
+		change_volume_decibel(20 * log(fraction) / log(10));
+	else
+		change_volume("0", "-15360");  // volume_db_range.min
+	replace_var(CONTROL_VAR_MUTE, mute ? "1" : "0");
+	service_unlock();
+}
+
 void upnp_control_init(struct upnp_device *device) {
 	struct service *service = upnp_control_get_service();
 
@@ -793,6 +806,7 @@ void upnp_control_init(struct upnp_device *device) {
 					    CONTROL_EVENT_XML_NS,
 					    device,
 					    CONTROL_SERVICE_ID);
+	output_set_volume_callback(volume_changed_by_output);
 	// According to UPnP-av-RenderingControl-v3-Service-20101231.pdf, 2.3.1
 	// page 51, the A_ARG_TYPE* variables are not evented.
 	UPnPLastChangeCollector_add_ignore(service->last_change,

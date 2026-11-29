@@ -52,6 +52,11 @@ struct output_module {
 	// (PoC: for the pipewiresink titles stopgap in output_gstreamer.c.)
 	void (*set_uri_meta)(const struct SongMetaData *meta);
 	void (*set_next_uri_meta)(const struct SongMetaData *meta);
+
+	// Optional: the callback for volume changes that come from the output
+	// (not from the controller). (PoC: one volume per room in Snapcast
+	// sessions, output_gstreamer.c.)
+	void (*set_volume_callback)(output_volume_cb_t callback);
 };
 
 #endif

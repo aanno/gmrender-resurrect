@@ -43,6 +43,11 @@ typedef void (*output_transition_cb_t)(enum PlayFeedback);
 // callback with changes we send back to the controlling layer.
 typedef void (*output_update_meta_cb_t)(const struct SongMetaData *);
 
+// The output's volume (a fraction, as for output_set_volume) or mute changed
+// by itself, e.g. by a Snapcast controller or the desktop's mixer: the
+// controlling layer shows it. (PoC, see output_gstreamer.c.)
+typedef void (*output_volume_cb_t)(float volume, int mute);
+
 int output_init(const char *shortname);
 int output_add_options(GOptionContext *ctx);
 void output_dump_modules(void);
@@ -66,5 +71,6 @@ int output_get_volume(float *v);
 int output_set_volume(float v);
 int output_get_mute(int *m);
 int output_set_mute(int m);
+void output_set_volume_callback(output_volume_cb_t callback);
 
 #endif /* _OUTPUT_H */

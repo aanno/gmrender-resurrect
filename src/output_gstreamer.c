@@ -262,16 +262,281 @@ static void session_set_volume(void) {
 		 ok ? "sent" : "kept for the next session");
 }
 
+/* One volume per room in sessions (PoC, gstreamer-snapcast-rs
+ * docs/dlna-tests.md finding 12 and 6). Without it, a session has two volumes
+ * in a row: the room's Snapcast volume (control points, Snapweb), applied to
+ * the samples by snapsrc, and the stream's volume in the sound server
+ * (pavucontrol), and neither shows the other.
+ *
+ * With a sink that has a volume of its own (pulsesink; found by a "volume"
+ * property, as playbin finds it), the room has one volume:
+ * - snapsrc leaves the samples alone (apply-volume=false, at source-setup);
+ *   gmrender puts the Snapcast volume on playbin, which hands it to the sink:
+ *   the stream's volume.
+ * - At the start of a session, the stream's volume wins: it is what the room
+ *   last played at (the sink keeps it from track to track, the sound server
+ *   restores it for a new stream), so it goes to the server. The server's
+ *   volume can't be trusted there: it gives a client it doesn't know 100 %.
+ *   It is read when the first buffer reaches the sink (then the sink's
+ *   stream exists), and nothing from either side is applied before.
+ * - Then a change on either side goes to the other: the server's (a control
+ *   point's SetVolume goes there first, or Snapweb) to the stream, the
+ *   stream's (pavucontrol) to the server; both go to the control point
+ *   (LastChange). A value is applied only if it differs from the last one
+ *   synced, with 1 % slack for rounding, so a change doesn't come back.
+ * - The percent is pavucontrol's (cubic): BubbleUPnP, Snapweb and pavucontrol
+ *   show the same number. (A C++ snapclient is louder at the same percent:
+ *   its curve is (10^p - 1) / 9.)
+ * With pipewiresink (no volume) and other sinks, snapsrc applies the volume
+ * as before, and Play sends the control point's volume (finding 6). */
+static int sink_volume_ = 0;            // the sink has a volume: sync is on
+static gint session_sync_ = 0;          // ... and this session's snapsrc can
+static output_volume_cb_t volume_cb_ = NULL;
+static int adopt_pending_ = 0;          // a new session's start, not adopted yet
+static gint adopt_armed_ = 0;           // the next buffer at the sink adopts
+static int room_percent_ = -1;          // the volume synced last (-1: none)
+static int room_mute_ = 0;
+
+static double gain_of_percent(int percent) {
+	const double c = percent / 100.0;
+	return c * c * c;
+}
+
+static int percent_of_gain(double gain) {
+	if (gain <= 0) return 0;
+	const int percent = (int) (cbrt(gain) * 100 + 0.5);
+	return percent > 100 ? 100 : percent;
+}
+
+// The amplitude fraction of a control point's level: the inverse of
+// volume_level_of_fraction().
+static double fraction_of_level(int level) {
+	if (level <= 0) return 0;
+	const double db = level < 50 ? -60 + level * 40.0 / 50
+				     : -20 + (level - 50) * 20.0 / 50;
+	return pow(10, db / 20);
+}
+
+static void output_gstreamer_set_volume_callback(output_volume_cb_t cb) {
+	volume_cb_ = cb;
+}
+
+// The room's volume is now percent/mute on all sides: the control point shows
+// it, and Play/SetVolume don't send it again.
+static void room_volume_show(int percent, int mute) {
+	room_percent_ = percent;
+	room_mute_ = mute;
+	local_volume_ = fraction_of_level(percent);
+	local_mute_ = mute;
+	session_.sent_percent = percent;
+	session_.sent_mute = mute;
+	if (volume_cb_ != NULL)
+		volume_cb_((float) local_volume_, mute);
+}
+
+static int room_volume_is(int percent, int mute) {
+	return room_percent_ >= 0 && abs(percent - room_percent_) <= 1
+		&& mute == room_mute_;
+}
+
+static void room_volume_to_server(int percent, int mute) {
+	GstElement *src = session_source();
+	gboolean ok = FALSE;
+	if (src != NULL) {
+		g_signal_emit_by_name(src, "set-server-volume", (guint) percent,
+				      (gboolean) mute, &ok);
+		gst_object_unref(src);
+	}
+	if (!ok)
+		Log_error("snapcast", "Room volume %d %%: not sent (no session)",
+			  percent);
+}
+
+static int syncing(void) {
+	return playing_session() && g_atomic_int_get(&session_sync_)
+		&& !adopt_pending_;
+}
+
+// Main loop: the session's start, the first buffer has reached the sink.
+static gboolean adopt_room_volume(gpointer unused) {
+	(void)unused;
+	if (!adopt_pending_ || !playing_session()
+	    || !g_atomic_int_get(&session_sync_))
+		return G_SOURCE_REMOVE;
+	adopt_pending_ = 0;
+	gdouble volume = 1.0;
+	gboolean mute = FALSE;
+	g_object_get(G_OBJECT(player_), "volume", &volume, "mute", &mute, NULL);
+	player_volume_ = volume;
+	player_mute_ = mute;
+	const int percent = percent_of_gain(volume);
+	Log_info("snapcast", "Room volume %d %%%s: the stream's, to the session",
+		 percent, mute ? " (muted)" : "");
+	room_volume_to_server(percent, mute);
+	room_volume_show(percent, mute);
+	return G_SOURCE_REMOVE;
+}
+
+// Streaming thread: a buffer at the sink.
+static GstPadProbeReturn sink_buffer_probe(GstPad *pad, GstPadProbeInfo *info,
+					   gpointer unused) {
+	(void)pad;
+	(void)info;
+	(void)unused;
+	if (g_atomic_int_compare_and_exchange(&adopt_armed_, 1, 0))
+		g_idle_add(adopt_room_volume, NULL);
+	return GST_PAD_PROBE_OK;
+}
+
+// Main loop: snapsrc's volume/mute changed (the server's, for this client).
+static gboolean server_volume_changed(gpointer unused) {
+	(void)unused;
+	if (!syncing()) return G_SOURCE_REMOVE;
+	GstElement *src = session_source();
+	if (src == NULL) return G_SOURCE_REMOVE;
+	guint percent = 100;
+	gboolean mute = FALSE;
+	g_object_get(G_OBJECT(src), "volume", &percent, "mute", &mute, NULL);
+	gst_object_unref(src);
+	if (room_volume_is((int) percent, mute)) return G_SOURCE_REMOVE;
+	Log_info("snapcast", "Room volume %u %%%s: the session's, to the stream",
+		 percent, mute ? " (muted)" : "");
+	player_set_volume(gain_of_percent((int) percent), mute);
+	room_volume_show((int) percent, mute);
+	return G_SOURCE_REMOVE;
+}
+
+// Main loop: playbin's (the sink's) volume/mute changed, e.g. in pavucontrol.
+static gboolean sink_volume_changed(gpointer unused) {
+	(void)unused;
+	if (!syncing()) return G_SOURCE_REMOVE;
+	gdouble volume = 1.0;
+	gboolean mute = FALSE;
+	g_object_get(G_OBJECT(player_), "volume", &volume, "mute", &mute, NULL);
+	player_volume_ = volume;
+	player_mute_ = mute;
+	const int percent = percent_of_gain(volume);
+	if (room_volume_is(percent, mute)) return G_SOURCE_REMOVE;  // ours, back
+	Log_info("snapcast", "Room volume %d %%%s: the stream's, to the session",
+		 percent, mute ? " (muted)" : "");
+	room_volume_to_server(percent, mute);
+	room_volume_show(percent, mute);
+	return G_SOURCE_REMOVE;
+}
+
+// Any thread: notify::volume / notify::mute.
+static void on_server_volume_notify(GObject *o, GParamSpec *p, gpointer u) {
+	(void)o; (void)p; (void)u;
+	g_idle_add(server_volume_changed, NULL);
+}
+
+static void on_sink_volume_notify(GObject *o, GParamSpec *p, gpointer u) {
+	(void)o; (void)p; (void)u;
+	g_idle_add(sink_volume_changed, NULL);
+}
+
+// playbin's source-setup: a session's snapsrc leaves the volume to the sink.
+static void on_source_setup(GstElement *playbin, GstElement *source,
+			    gpointer unused) {
+	(void)playbin;
+	(void)unused;
+	if (!sink_volume_ || strcmp(G_OBJECT_TYPE_NAME(source), "GstSnapSrc") != 0)
+		return;
+	if (g_object_class_find_property(G_OBJECT_GET_CLASS(source),
+					 "apply-volume") == NULL) {
+		Log_error("snapcast", "This snapsrc has no apply-volume: it applies "
+			  "the room's volume itself (update the plugins)");
+		return;
+	}
+	g_object_set(G_OBJECT(source), "apply-volume", FALSE, NULL);
+	g_signal_connect(source, "notify::volume",
+			 G_CALLBACK(on_server_volume_notify), NULL);
+	g_signal_connect(source, "notify::mute",
+			 G_CALLBACK(on_server_volume_notify), NULL);
+	g_atomic_int_set(&session_sync_, 1);
+}
+
+static int has_volume_property(GstElement *element) {
+	return g_object_class_find_property(G_OBJECT_GET_CLASS(element),
+					    "volume") != NULL;
+}
+
+static gint lacks_volume(gconstpointer item, gconstpointer unused) {
+	(void)unused;
+	return has_volume_property(
+		GST_ELEMENT(g_value_get_object((const GValue *)item))) ? 0 : 1;
+}
+
+// At init: if the audio sink (or an element in its bin) has a volume, sync
+// sessions' volumes with it, and watch the sink for each session's start.
+static void setup_session_volume(void) {
+	GstElement *sink = NULL;
+	g_object_get(G_OBJECT(player_), "audio-sink", &sink, NULL);
+	if (sink == NULL) {
+		Log_info("snapcast", "Session volume: applied by snapsrc "
+			 "(playbin's default sink)");
+		return;
+	}
+	GstElement *found = NULL;
+	if (has_volume_property(sink)) {
+		found = gst_object_ref(sink);
+	} else if (GST_IS_BIN(sink)) {
+		GValue match = G_VALUE_INIT;
+		GstIterator *it = gst_bin_iterate_recurse(GST_BIN(sink));
+		if (gst_iterator_find_custom(it, lacks_volume, &match, NULL)) {
+			found = GST_ELEMENT(g_value_dup_object(&match));
+			g_value_unset(&match);
+		}
+		gst_iterator_free(it);
+	}
+	if (found == NULL) {
+		Log_info("snapcast", "Session volume: applied by snapsrc "
+			 "(the sink has no volume)");
+		gst_object_unref(sink);
+		return;
+	}
+	GstPad *pad = gst_element_get_static_pad(sink, "sink");
+	if (pad == NULL) {
+		Log_error("snapcast", "Session volume: applied by snapsrc "
+			  "(no sink pad to watch)");
+	} else {
+		sink_volume_ = 1;
+		gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER,
+				  sink_buffer_probe, NULL, NULL);
+		gst_object_unref(pad);
+		g_signal_connect(G_OBJECT(player_), "source-setup",
+				 G_CALLBACK(on_source_setup), NULL);
+		g_signal_connect(G_OBJECT(player_), "notify::volume",
+				 G_CALLBACK(on_sink_volume_notify), NULL);
+		g_signal_connect(G_OBJECT(player_), "notify::mute",
+				 G_CALLBACK(on_sink_volume_notify), NULL);
+		Log_info("snapcast", "Session volume: one per room, on %s's "
+			 "stream volume", GST_OBJECT_NAME(found));
+	}
+	gst_object_unref(found);
+	gst_object_unref(sink);
+}
+
 // Sets playbin's URI (and remembers it, see playing_session()).
 static void set_player_uri(const char *uri) {
 	free(player_uri_);
 	player_uri_ = uri ? strdup(uri) : NULL;
 	session_reset();
-	// In a session, snapsrc applies this room's volume on the server.
-	if (playing_session())
+	g_atomic_int_set(&session_sync_, 0);  // until source-setup says so
+	adopt_pending_ = 0;
+	g_atomic_int_set(&adopt_armed_, 0);
+	room_percent_ = -1;
+	if (playing_session() && sink_volume_) {
+		// The sink's volume is the room's: keep it, and send it to the
+		// session once the stream exists (see "One volume per room").
+		adopt_pending_ = 1;
+		g_atomic_int_set(&adopt_armed_, 1);
+	} else if (playing_session()) {
+		// snapsrc applies this room's volume on the server.
 		player_set_volume(1.0, 0);
-	else
+	} else {
 		player_set_volume(local_volume_, local_mute_);
+	}
 	g_object_set(G_OBJECT(player_), "uri", uri, NULL);
 }
 
@@ -453,9 +718,11 @@ static int output_gstreamer_play(output_transition_cb_t callback) {
 	if (playing_session()) {
 		// The control point's Play: start the session if it isn't playing
 		// (snapsrc queues the command until it is connected), and bring
-		// this room's volume along.
+		// this room's volume along: the control point's, or with one
+		// volume per room, the stream's, once it plays (adopt_room_volume).
 		session_command("play", "");
-		session_set_volume();
+		if (!g_atomic_int_get(&session_sync_))
+			session_set_volume();
 	}
 	return 0;
 }
@@ -1025,6 +1292,8 @@ static int output_gstreamer_init(void)
 		}
 	}
 
+	setup_session_volume();
+
 	if (pipewire_titles_) {
 		pw_sink_ = find_pipewiresink();
 		if (pw_sink_ == NULL)
@@ -1059,6 +1328,7 @@ struct output_module gstreamer_output = {
 	.init        = output_gstreamer_init,
 	.set_uri     = output_gstreamer_set_uri,
 	.set_uri_meta      = output_gstreamer_set_uri_meta,
+	.set_volume_callback = output_gstreamer_set_volume_callback,
 	.set_next_uri_meta = output_gstreamer_set_next_uri_meta,
 	.set_next_uri= output_gstreamer_set_next_uri,
 	.play        = output_gstreamer_play,
