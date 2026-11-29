@@ -260,6 +260,124 @@ static GstState get_current_player_state() {
 	return state;
 }
 
+/* PoC stopgap, off by default: --gstout-pipewire-titles (gstreamer-snapcast-rs
+ * docs/pipewire.md, section 1). It works around a missing feature of another
+ * project's element; remove it once pipewiresink handles tags (a patch for
+ * PipeWire is planned there, section 2).
+ *
+ * pipewiresink (PipeWire 1.6) ignores tag events, so desktop mixers
+ * (pavucontrol) show no track title for it, while pulsesink turns the tags
+ * into its stream's properties. As a workaround, the controller's title and
+ * artist go into the sink's "stream-properties" (media.title, media.artist)
+ * before each track:
+ * - pipewiresink reads "stream-properties" only when it creates its PipeWire
+ *   stream, on NULL -> READY. So for a new track the pipeline goes down to
+ *   NULL instead of READY (reset_for_new_track()): a new PipeWire connection
+ *   per track, and a slightly slower start.
+ * - The title comes from the DIDL of SetAVTransportURI/SetNextAVTransportURI
+ *   (the output API's set_uri_meta hooks), because the sink's stream is
+ *   created before the media (or a Snapcast session) has sent any tags.
+ * - media.name is never touched: it is the stream's name (client-name), the
+ *   key under which WirePlumber saves the volume and the output. Other
+ *   stream-properties the user gave (e.g. media.role) are kept.
+ * - Not on the gapless path (about-to-finish switches the URI without a
+ *   state change): there the old title stays until the next track change. */
+static gboolean pipewire_titles_ = FALSE;  // the option
+static GstElement *pw_sink_ = NULL;        // the pipewiresink, while it applies
+static struct SongMetaData pw_meta_;       // title/artist of the current URI
+static struct SongMetaData pw_next_meta_;  // ... and of the next URI
+
+// dst = title and artist of src (copied).
+static void pw_meta_set(struct SongMetaData *dst,
+			const struct SongMetaData *src) {
+	SongMetaData_clear(dst);
+	dst->title = (src && src->title && *src->title) ? strdup(src->title) : NULL;
+	dst->artist = (src && src->artist && *src->artist) ? strdup(src->artist) : NULL;
+}
+
+static void output_gstreamer_set_uri_meta(const struct SongMetaData *meta) {
+	pw_meta_set(&pw_meta_, meta);
+}
+
+static void output_gstreamer_set_next_uri_meta(const struct SongMetaData *meta) {
+	pw_meta_set(&pw_next_meta_, meta);
+}
+
+// The next URI becomes the current one: so does its metadata.
+static void pw_meta_advance(void) {
+	pw_meta_set(&pw_meta_, &pw_next_meta_);
+	SongMetaData_clear(&pw_next_meta_);
+}
+
+static void pw_set_or_remove(GstStructure *props, const char *key,
+			     const char *value) {
+	if (value != NULL)
+		gst_structure_set(props, key, G_TYPE_STRING, value, NULL);
+	else
+		gst_structure_remove_field(props, key);
+}
+
+// Writes the current title and artist into pipewiresink's stream-properties.
+// The sink must be in NULL, so that it creates its stream with them.
+static void pipewire_titles_apply(void) {
+	GstStructure *props = NULL;
+	g_object_get(G_OBJECT(pw_sink_), "stream-properties", &props, NULL);
+	if (props == NULL)
+		props = gst_structure_new_empty("props");
+	pw_set_or_remove(props, "media.title", pw_meta_.title);
+	pw_set_or_remove(props, "media.artist", pw_meta_.artist);
+	g_object_set(G_OBJECT(pw_sink_), "stream-properties", props, NULL);
+	Log_info("gstreamer", "pipewiresink titles: title '%s', artist '%s'",
+		 pw_meta_.title ? pw_meta_.title : "",
+		 pw_meta_.artist ? pw_meta_.artist : "");
+	gst_structure_free(props);
+}
+
+// Before playbin gets a new URI: down to READY, or with the stopgap on, to
+// NULL with the new title in place (see above).
+static GstStateChangeReturn reset_for_new_track(void) {
+	if (pw_sink_ == NULL)
+		return gst_element_set_state(player_, GST_STATE_READY);
+	GstStateChangeReturn result = gst_element_set_state(player_, GST_STATE_NULL);
+	pipewire_titles_apply();
+	return result;
+}
+
+static gint is_pipewiresink(gconstpointer item, gconstpointer unused) {
+	(void)unused;
+	GstElement *element = GST_ELEMENT(g_value_get_object((const GValue *)item));
+	GstElementFactory *factory = gst_element_get_factory(element);
+	return (factory != NULL &&
+		strcmp(GST_OBJECT_NAME(factory), "pipewiresink") == 0) ? 0 : 1;
+}
+
+// The pipewiresink in playbin's audio sink (the element itself, or inside the
+// bin of --gstout-audiopipe), with a reference; NULL if there is none.
+static GstElement *find_pipewiresink(void) {
+	GstElement *sink = NULL;
+	GstElement *found = NULL;
+	g_object_get(G_OBJECT(player_), "audio-sink", &sink, NULL);
+	if (sink == NULL)
+		return NULL;
+	GValue item = G_VALUE_INIT;
+	g_value_init(&item, GST_TYPE_ELEMENT);
+	g_value_set_object(&item, sink);
+	if (is_pipewiresink(&item, NULL) == 0) {
+		found = gst_object_ref(sink);
+	} else if (GST_IS_BIN(sink)) {
+		GValue match = G_VALUE_INIT;
+		GstIterator *it = gst_bin_iterate_recurse(GST_BIN(sink));
+		if (gst_iterator_find_custom(it, is_pipewiresink, &match, NULL)) {
+			found = GST_ELEMENT(g_value_dup_object(&match));
+			g_value_unset(&match);
+		}
+		gst_iterator_free(it);
+	}
+	g_value_unset(&item);
+	gst_object_unref(sink);
+	return found;
+}
+
 static int output_gstreamer_play(output_transition_cb_t callback) {
 	play_trans_callback_ = callback;
 	if (playing_session() && gsuri_ && strcmp(gsuri_, player_uri_) == 0
@@ -268,8 +386,7 @@ static int output_gstreamer_play(output_transition_cb_t callback) {
 		return session_command("play", "");
 	}
 	if (get_current_player_state() != GST_STATE_PAUSED) {
-		if (gst_element_set_state(player_, GST_STATE_READY) ==
-		    GST_STATE_CHANGE_FAILURE) {
+		if (reset_for_new_track() == GST_STATE_CHANGE_FAILURE) {
 			Log_error("gstreamer", "setting play state failed (1)");
 			// Error, but continue; can't get worse :)
 		}
@@ -454,7 +571,8 @@ static void handle_end_of_stream(void) {
 		free(gsuri_);
 		gsuri_ = gs_next_uri_;
 		gs_next_uri_ = NULL;
-		gst_element_set_state(player_, GST_STATE_READY);
+		pw_meta_advance();
+		reset_for_new_track();
 		set_player_uri(gsuri_);
 		gst_element_set_state(player_, GST_STATE_PLAYING);
 		if (playing_session()) {
@@ -640,6 +758,10 @@ static GOptionEntry option_entries[] = {
         { "gstout-initial-volume-db", 0, 0, G_OPTION_ARG_DOUBLE, &initial_db,
           "GStreamer initial volume in decibel (e.g. 0.0 = max; -6 = 1/2 max) ",
 	  NULL },
+        { "gstout-pipewire-titles", 0, 0, G_OPTION_ARG_NONE, &pipewire_titles_,
+          "Stopgap (PoC): show the track's title and artist for a pipewiresink, "
+          "which ignores tags. Goes through the NULL state at each track.",
+	  NULL },
         { NULL }
 };
 
@@ -741,6 +863,7 @@ static void prepare_next_stream(GstElement *obj, gpointer userdata) {
 	free(gsuri_);
 	gsuri_ = gs_next_uri_;
 	gs_next_uri_ = NULL;
+	pw_meta_advance();  // the sink keeps its title here (gapless, see above)
 	if (gsuri_ != NULL) {
 		set_player_uri(gsuri_);
 		if (play_trans_callback_) {
@@ -757,6 +880,8 @@ static int output_gstreamer_init(void)
 	GstBus *bus;
 
 	SongMetaData_init(&song_meta_);
+	SongMetaData_init(&pw_meta_);
+	SongMetaData_init(&pw_next_meta_);
 	session_reset();
 	scan_mime_list();
 
@@ -846,6 +971,17 @@ static int output_gstreamer_init(void)
 		}
 	}
 
+	if (pipewire_titles_) {
+		pw_sink_ = find_pipewiresink();
+		if (pw_sink_ == NULL)
+			Log_error("gstreamer", "--gstout-pipewire-titles has no effect: "
+				  "the audio sink has no pipewiresink.");
+		else
+			Log_info("gstreamer", "pipewiresink titles stopgap on (%s): "
+				 "the pipeline goes to NULL at each track.",
+				 GST_OBJECT_NAME(pw_sink_));
+	}
+
 	if (gst_element_set_state(player_, GST_STATE_READY) ==
 	    GST_STATE_CHANGE_FAILURE) {
 		Log_error("gstreamer", "Error: pipeline doesn't become ready.");
@@ -868,6 +1004,8 @@ struct output_module gstreamer_output = {
 
 	.init        = output_gstreamer_init,
 	.set_uri     = output_gstreamer_set_uri,
+	.set_uri_meta      = output_gstreamer_set_uri_meta,
+	.set_next_uri_meta = output_gstreamer_set_next_uri_meta,
 	.set_next_uri= output_gstreamer_set_next_uri,
 	.play        = output_gstreamer_play,
 	.stop        = output_gstreamer_stop,

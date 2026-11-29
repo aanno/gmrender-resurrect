@@ -165,6 +165,27 @@ void output_set_next_uri(const char *uri) {
 	}
 }
 
+// Parses the DIDL and hands the metadata to the module, if it wants it.
+static void set_meta(void (*hook)(const struct SongMetaData *),
+		     const char *didl) {
+	if (hook == NULL)
+		return;
+	struct SongMetaData meta;
+	SongMetaData_init(&meta);
+	if (didl != NULL && *didl != '\0')
+		SongMetaData_parse_DIDL(&meta, didl);
+	hook(&meta);
+	SongMetaData_clear(&meta);
+}
+void output_set_uri_meta(const char *didl) {
+	if (output_module)
+		set_meta(output_module->set_uri_meta, didl);
+}
+void output_set_next_uri_meta(const char *didl) {
+	if (output_module)
+		set_meta(output_module->set_next_uri_meta, didl);
+}
+
 int output_play(output_transition_cb_t transition_callback) {
 	if (output_module && output_module->play) {
 		return output_module->play(transition_callback);

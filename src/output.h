@@ -51,6 +51,10 @@ int output_loop(void);
 
 void output_set_uri(const char *uri, output_update_meta_cb_t meta_info);
 void output_set_next_uri(const char *uri);
+// The controller's DIDL metadata for the URI about to be set (call before
+// output_set_uri / output_set_next_uri). NULL or empty: none.
+void output_set_uri_meta(const char *didl);
+void output_set_next_uri_meta(const char *didl);
 
 int output_play(output_transition_cb_t done_callback);
 int output_stop(void);

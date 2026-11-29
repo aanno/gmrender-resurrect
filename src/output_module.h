@@ -46,6 +46,12 @@ struct output_module {
 	int (*set_volume)(float);
 	int (*get_mute)(int *);
 	int (*set_mute)(int);
+
+	// Optional: the controller's metadata (from the DIDL) for the URI set
+	// next by set_uri / set_next_uri; called before them. Fields may be NULL.
+	// (PoC: for the pipewiresink titles stopgap in output_gstreamer.c.)
+	void (*set_uri_meta)(const struct SongMetaData *meta);
+	void (*set_next_uri_meta)(const struct SongMetaData *meta);
 };
 
 #endif

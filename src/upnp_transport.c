@@ -574,6 +574,7 @@ static int set_avtransport_uri(struct action_event *event)
 		replace_current_uri_and_meta(uri, meta);
 	}
 
+	output_set_uri_meta(meta);
 	output_set_uri(uri, (requires_meta_update
 			     ? update_meta_from_stream
 			     : NULL));
@@ -596,10 +597,11 @@ static int set_next_avtransport_uri(struct action_event *event)
 	int rc = 0;
 	service_lock();
 
+	const char *next_uri_meta = upnp_get_string(event, "NextURIMetaData");
+	output_set_next_uri_meta(next_uri_meta);
 	output_set_next_uri(next_uri);
 	replace_var(TRANSPORT_VAR_NEXT_AV_URI, next_uri);
 
-	const char *next_uri_meta = upnp_get_string(event, "NextURIMetaData");
 	if (next_uri_meta == NULL) {
 		rc = -1;
 	} else {
