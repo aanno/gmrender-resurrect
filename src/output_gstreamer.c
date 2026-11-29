@@ -159,6 +159,28 @@ static struct {
 static char *player_uri_ = NULL;     // the URI playbin got last (strdup()ed)
 static double local_volume_ = 1.0;   // playbin's volume outside sessions
 static int local_mute_ = 0;
+// What playbin's volume and mute were last set to (initially playbin's
+// defaults, never set). playbin hands them to a sink with a volume of its own
+// (pulsesink, pipewiresink): each set becomes the stream's volume in the sound
+// server, and the sink opens every later stream with it. So set them only when
+// they change: setting 1.0 on each session track put the stream back to 100 %,
+// overriding the volume the user gave it in pavucontrol (which WirePlumber had
+// saved), at every track (host test 15, 2026-11-29).
+static double player_volume_ = 1.0;
+static int player_mute_ = 0;
+
+static void player_set_volume(double volume, int mute) {
+	if (volume != player_volume_) {
+		Log_info("gstreamer", "playbin volume %f", volume);
+		g_object_set(G_OBJECT(player_), "volume", volume, NULL);
+		player_volume_ = volume;
+	}
+	if (mute != player_mute_) {
+		Log_info("gstreamer", "playbin mute %s", mute ? "on" : "off");
+		g_object_set(G_OBJECT(player_), "mute", (gboolean) mute, NULL);
+		player_mute_ = mute;
+	}
+}
 
 static int is_session_uri(const char *uri) {
 	return uri != NULL && strncmp(uri, kSessionScheme,
@@ -246,10 +268,10 @@ static void set_player_uri(const char *uri) {
 	player_uri_ = uri ? strdup(uri) : NULL;
 	session_reset();
 	// In a session, snapsrc applies this room's volume on the server.
-	g_object_set(G_OBJECT(player_), "volume",
-		     playing_session() ? 1.0 : local_volume_,
-		     "mute", playing_session() ? FALSE : (gboolean) local_mute_,
-		     NULL);
+	if (playing_session())
+		player_set_volume(1.0, 0);
+	else
+		player_set_volume(local_volume_, local_mute_);
 	g_object_set(G_OBJECT(player_), "uri", uri, NULL);
 }
 
@@ -835,7 +857,7 @@ static int output_gstreamer_set_volume(float value) {
 	if (playing_session()) {
 		session_set_volume();  // this room's volume on the server
 	} else {
-		g_object_set(player_, "volume", (double) value, NULL);
+		player_set_volume(value, local_mute_);
 	}
 	return 0;
 }
@@ -849,7 +871,7 @@ static int output_gstreamer_set_mute(int m) {
 	if (playing_session()) {
 		session_set_volume();
 	} else {
-		g_object_set(player_, "mute", (gboolean) m, NULL);
+		player_set_volume(local_volume_, m);
 	}
 	return 0;
 }
