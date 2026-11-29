@@ -299,9 +299,18 @@ static GstState get_current_player_state() {
  * - The title comes from the DIDL of SetAVTransportURI/SetNextAVTransportURI
  *   (the output API's set_uri_meta hooks), because the sink's stream is
  *   created before the media (or a Snapcast session) has sent any tags.
- * - media.name is never touched: it is the stream's name (client-name), the
- *   key under which WirePlumber saves the volume and the output. Other
- *   stream-properties the user gave (e.g. media.role) are kept.
+ * - pavucontrol shows neither media.title nor media.artist, only
+ *   "application.name: media.name" (host test 16). So the title goes into
+ *   media.name too ("Title – Artist"), as pulsesink does. That is safe only
+ *   because the stream also gets an application.name (the sink's client-name,
+ *   unless the user gave one in stream-properties): WirePlumber saves a
+ *   stream's volume and output under the first of media.role, application.id,
+ *   application.name, media.name, node.name it has (state-stream.lua,
+ *   formKey). Without application.name the key would be media.name and follow
+ *   the title, and every track would start at a default volume and output.
+ *   Turning the switch on moves the room's saved settings once, from
+ *   "media.name:<room>" to "application.name:<room>". Other stream-properties
+ *   the user gave (e.g. media.role) are kept.
  * - Not on the gapless path (about-to-finish switches the URI without a
  *   state change): there the old title stays until the next track change. */
 static gboolean pipewire_titles_ = FALSE;  // the option
@@ -339,19 +348,41 @@ static void pw_set_or_remove(GstStructure *props, const char *key,
 		gst_structure_remove_field(props, key);
 }
 
-// Writes the current title and artist into pipewiresink's stream-properties.
-// The sink must be in NULL, so that it creates its stream with them.
+// Writes the current title and artist into pipewiresink's stream-properties
+// (media.title, media.artist, and media.name with an application.name, see
+// above). The sink must be in NULL, so that it creates its stream with them.
 static void pipewire_titles_apply(void) {
 	GstStructure *props = NULL;
-	g_object_get(G_OBJECT(pw_sink_), "stream-properties", &props, NULL);
+	gchar *client_name = NULL;
+	g_object_get(G_OBJECT(pw_sink_), "stream-properties", &props,
+		     "client-name", &client_name, NULL);
 	if (props == NULL)
 		props = gst_structure_new_empty("props");
+	if (!gst_structure_has_field(props, "application.name") &&
+	    client_name != NULL && *client_name)
+		gst_structure_set(props, "application.name", G_TYPE_STRING,
+				  client_name, NULL);
 	pw_set_or_remove(props, "media.title", pw_meta_.title);
 	pw_set_or_remove(props, "media.artist", pw_meta_.artist);
+	gchar *name = NULL;
+	if (gst_structure_has_field(props, "application.name")) {
+		if (pw_meta_.title && pw_meta_.artist)
+			name = g_strdup_printf("%s \xe2\x80\x93 %s", pw_meta_.title,  // en dash
+					       pw_meta_.artist);
+		else if (pw_meta_.title)
+			name = g_strdup(pw_meta_.title);
+		else
+			name = g_strdup(client_name);  // NULL: the sink's default
+		pw_set_or_remove(props, "media.name", name);
+	}
 	g_object_set(G_OBJECT(pw_sink_), "stream-properties", props, NULL);
-	Log_info("gstreamer", "pipewiresink titles: title '%s', artist '%s'",
+	Log_info("gstreamer", "pipewiresink titles: title '%s', artist '%s', "
+		 "media.name '%s'",
 		 pw_meta_.title ? pw_meta_.title : "",
-		 pw_meta_.artist ? pw_meta_.artist : "");
+		 pw_meta_.artist ? pw_meta_.artist : "",
+		 name ? name : "(untouched)");
+	g_free(name);
+	g_free(client_name);
 	gst_structure_free(props);
 }
 
@@ -782,7 +813,8 @@ static GOptionEntry option_entries[] = {
 	  NULL },
         { "gstout-pipewire-titles", 0, 0, G_OPTION_ARG_NONE, &pipewire_titles_,
           "Stopgap (PoC): show the track's title and artist for a pipewiresink, "
-          "which ignores tags. Goes through the NULL state at each track.",
+          "which ignores tags. Sets the stream's application.name (client-name) "
+          "and media.name (the title). Goes through the NULL state at each track.",
 	  NULL },
         { NULL }
 };
