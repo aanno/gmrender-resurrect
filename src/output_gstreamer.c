@@ -284,6 +284,10 @@ static void session_set_volume(void) {
  *   stream's (pavucontrol) to the server; both go to the control point
  *   (LastChange). A value is applied only if it differs from the last one
  *   synced, with 1 % slack for rounding, so a change doesn't come back.
+ *   After gmrender sets the stream's volume, the sink's reports are ignored
+ *   for half a second, then read once: the sink confirms each set late, so
+ *   after quick steps it reported a step already replaced and gmrender sent
+ *   it back to the server (host test 18: 51, 41, then 51 again).
  * - The percent is pavucontrol's (cubic): BubbleUPnP, Snapweb and pavucontrol
  *   show the same number. (A C++ snapclient is louder at the same percent:
  *   its curve is (10^p - 1) / 9.)
@@ -296,6 +300,9 @@ static int adopt_pending_ = 0;          // a new session's start, not adopted ye
 static gint adopt_armed_ = 0;           // the next buffer at the sink adopts
 static int room_percent_ = -1;          // the volume synced last (-1: none)
 static int room_mute_ = 0;
+static gint64 sink_quiet_until_ = 0;    // ignore the sink's reports until then
+static guint sink_recheck_ = 0;         // the timeout reading them afterwards
+static const gint64 kSinkQuietUs = 500000;
 
 static double gain_of_percent(int percent) {
 	const double c = percent / 100.0;
@@ -402,7 +409,16 @@ static gboolean server_volume_changed(gpointer unused) {
 	Log_info("snapcast", "Room volume %u %%%s: the session's, to the stream",
 		 percent, mute ? " (muted)" : "");
 	player_set_volume(gain_of_percent((int) percent), mute);
+	sink_quiet_until_ = g_get_monotonic_time() + kSinkQuietUs;
 	room_volume_show((int) percent, mute);
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean sink_volume_changed(gpointer unused);
+
+static gboolean sink_volume_recheck(gpointer unused) {
+	sink_recheck_ = 0;
+	sink_volume_changed(unused);
 	return G_SOURCE_REMOVE;
 }
 
@@ -410,6 +426,15 @@ static gboolean server_volume_changed(gpointer unused) {
 static gboolean sink_volume_changed(gpointer unused) {
 	(void)unused;
 	if (!syncing()) return G_SOURCE_REMOVE;
+	const gint64 now = g_get_monotonic_time();
+	if (now < sink_quiet_until_) {
+		// Our own set, still being confirmed: look again afterwards.
+		if (sink_recheck_ == 0)
+			sink_recheck_ = g_timeout_add(
+				(guint) ((sink_quiet_until_ - now) / 1000) + 1,
+				sink_volume_recheck, NULL);
+		return G_SOURCE_REMOVE;
+	}
 	gdouble volume = 1.0;
 	gboolean mute = FALSE;
 	g_object_get(G_OBJECT(player_), "volume", &volume, "mute", &mute, NULL);
