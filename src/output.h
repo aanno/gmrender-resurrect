@@ -48,6 +48,11 @@ typedef void (*output_update_meta_cb_t)(const struct SongMetaData *);
 // controlling layer shows it. (PoC, see output_gstreamer.c.)
 typedef void (*output_volume_cb_t)(float volume, int mute);
 
+// The output now plays another item by itself: a Snapcast controller moved
+// this room to another session. uri is that item's URL (the session's
+// metadata url): the controlling layer shows it. (PoC, see output_gstreamer.c.)
+typedef void (*output_uri_cb_t)(const char *uri);
+
 int output_init(const char *shortname);
 int output_add_options(GOptionContext *ctx);
 void output_dump_modules(void);
@@ -72,5 +77,6 @@ int output_set_volume(float v);
 int output_get_mute(int *m);
 int output_set_mute(int m);
 void output_set_volume_callback(output_volume_cb_t callback);
+void output_set_uri_callback(output_uri_cb_t callback);
 
 #endif /* _OUTPUT_H */

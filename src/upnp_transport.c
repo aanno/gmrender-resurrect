@@ -548,6 +548,16 @@ static void update_meta_from_stream(const struct SongMetaData *meta) {
 	free(didl);
 }
 
+// Callback from our output: it plays another item by itself (a Snapcast
+// controller moved this room to another session; PoC). Show its URL; the old
+// item's DIDL goes, the stream's tags bring the new title.
+static void uri_changed_by_output(const char *uri) {
+	service_lock();
+	replace_transport_uri_and_meta(uri, "");
+	replace_current_uri_and_meta(uri, "");
+	service_unlock();
+}
+
 /* UPnP action handlers */
 
 static int set_avtransport_uri(struct action_event *event)
@@ -1032,6 +1042,8 @@ void upnp_transport_init(struct upnp_device *device) {
 					   TRANSPORT_VAR_REL_CTR_POS);
 	UPnPLastChangeCollector_add_ignore(service->last_change,
 					   TRANSPORT_VAR_ABS_CTR_POS);
+
+	output_set_uri_callback(uri_changed_by_output);
 
 	pthread_t thread;
 	pthread_create(&thread, NULL, thread_update_track_time, NULL);

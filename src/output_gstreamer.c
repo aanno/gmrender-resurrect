@@ -156,6 +156,7 @@ static struct {
 	int seen_playing;       // reached "playing" since it was set
 	int sent_percent;       // the volume last sent (-1: none yet)
 	int sent_mute;
+	char *stream;           // the stream last reported (g_free()), or NULL
 } session_;
 static char *player_uri_ = NULL;     // the URI playbin got last (strdup()ed)
 static double local_volume_ = 1.0;   // playbin's volume outside sessions
@@ -200,6 +201,8 @@ static void session_reset(void) {
 	session_.seen_playing = 0;
 	session_.sent_percent = -1;
 	session_.sent_mute = 0;
+	g_free(session_.stream);
+	session_.stream = NULL;
 }
 
 // playbin's source if it is snapsrc (unref it), else NULL.
@@ -327,6 +330,12 @@ static double fraction_of_level(int level) {
 
 static void output_gstreamer_set_volume_callback(output_volume_cb_t cb) {
 	volume_cb_ = cb;
+}
+
+static output_uri_cb_t uri_cb_ = NULL;
+
+static void output_gstreamer_set_uri_callback(output_uri_cb_t cb) {
+	uri_cb_ = cb;
 }
 
 // The room's volume is now percent/mute on all sides: the control point shows
@@ -960,9 +969,56 @@ static void handle_end_of_stream(void) {
 	}
 }
 
+// The session URI uri (snapcast-tcp://host:port/<stream>?control=...) with
+// another stream (g_free()), or NULL if it has no path.
+static char *session_uri_with_stream(const char *uri, const char *stream) {
+	const char *slash = strchr(uri + strlen(kSessionScheme), '/');
+	if (slash == NULL) return NULL;
+	const char *query = strchr(slash, '?');
+	char *escaped = g_uri_escape_string(stream, NULL, FALSE);
+	char *result = g_strdup_printf("%.*s/%s%s", (int)(slash - uri), uri,
+				       escaped, query ? query : "");
+	g_free(escaped);
+	return result;
+}
+
+// A Snapcast controller (e.g. Snapweb) moved this room's group to another
+// stream, and snapsrc followed it (gstreamer-snapcast-rs
+// docs/dlna-snapcast-protocol.md). Play that session from now on (a Stop and
+// Play rejoins it), and show its item to the control point.
+static void session_moved(const char *stream, const char *url) {
+	Log_info("snapcast", "The room moved to stream %s (%s)", stream,
+		 url ? url : "no item URL");
+	char *moved = session_uri_with_stream(player_uri_, stream);
+	if (moved != NULL) {
+		if (gsuri_ && strcmp(gsuri_, player_uri_) == 0) {
+			free(gsuri_);
+			gsuri_ = strdup(moved);
+		}
+		free(player_uri_);
+		player_uri_ = strdup(moved);
+		g_free(moved);
+	}
+	if (url != NULL && *url && uri_cb_ != NULL) {
+		uri_cb_(url);
+		// The new stream's tags may have come first: show them again.
+		if (meta_update_callback_ && song_meta_.title && *song_meta_.title)
+			meta_update_callback_(&song_meta_);
+	}
+}
+
 // snapsrc's "snapcast-session" message: the session's state.
 static void handle_session_message(const GstStructure *s) {
 	if (!playing_session()) return;
+	const char *stream = gst_structure_get_string(s, "stream");
+	if (stream != NULL && *stream) {
+		if (session_.stream && strcmp(stream, session_.stream) != 0)
+			session_moved(stream, gst_structure_get_string(s, "url"));
+		if (!session_.stream || strcmp(stream, session_.stream) != 0) {
+			g_free(session_.stream);
+			session_.stream = g_strdup(stream);
+		}
+	}
 	const char *playback = gst_structure_get_string(s, "playback-status");
 	gdouble position = -1, duration = -1;
 	gst_structure_get_double(s, "position", &position);
@@ -1379,6 +1435,7 @@ struct output_module gstreamer_output = {
 	.set_uri     = output_gstreamer_set_uri,
 	.set_uri_meta      = output_gstreamer_set_uri_meta,
 	.set_volume_callback = output_gstreamer_set_volume_callback,
+	.set_uri_callback = output_gstreamer_set_uri_callback,
 	.set_next_uri_meta = output_gstreamer_set_next_uri_meta,
 	.set_next_uri= output_gstreamer_set_next_uri,
 	.play        = output_gstreamer_play,

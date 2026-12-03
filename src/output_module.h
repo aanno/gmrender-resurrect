@@ -57,6 +57,10 @@ struct output_module {
 	// (not from the controller). (PoC: one volume per room in Snapcast
 	// sessions, output_gstreamer.c.)
 	void (*set_volume_callback)(output_volume_cb_t callback);
+
+	// Optional: the callback for items the output switched to by itself.
+	// (PoC: a room moved to another Snapcast session, output_gstreamer.c.)
+	void (*set_uri_callback)(output_uri_cb_t callback);
 };
 
 #endif

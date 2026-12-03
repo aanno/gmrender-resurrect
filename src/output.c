@@ -225,6 +225,10 @@ void output_set_volume_callback(output_volume_cb_t callback) {
 	if (output_module && output_module->set_volume_callback)
 		output_module->set_volume_callback(callback);
 }
+void output_set_uri_callback(output_uri_cb_t callback) {
+	if (output_module && output_module->set_uri_callback)
+		output_module->set_uri_callback(callback);
+}
 int output_get_volume(float *value) {
 	if (output_module && output_module->get_volume) {
 		return output_module->get_volume(value);
