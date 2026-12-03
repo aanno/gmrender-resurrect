@@ -287,6 +287,7 @@ int main(int argc, char **argv)
 	}
 
 	upnp_renderer = upnp_renderer_descriptor(friendly_name, uuid, mime_filter);
+	snapcast_session_set_room(friendly_name, uuid);
 	if (upnp_renderer == NULL) {
 		return EXIT_FAILURE;
 	}

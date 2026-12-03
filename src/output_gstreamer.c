@@ -42,6 +42,7 @@
 #include "upnp_connmgr.h"
 #include "output_module.h"
 #include "output_gstreamer.h"
+#include "snapcast_session.h"
 
 static double buffer_duration = 0.0; /* Buffer disbled by default, see #182 */
 
@@ -460,12 +461,36 @@ static void on_sink_volume_notify(GObject *o, GParamSpec *p, gpointer u) {
 	g_idle_add(sink_volume_changed, NULL);
 }
 
-// playbin's source-setup: a session's snapsrc leaves the volume to the sink.
+// A session's snapsrc as this room (PoC, gstreamer-snapcast-rs Snapweb for
+// DLNA, step 3): its client id from the room's UUID (host-id; several rooms on
+// one host would otherwise be <MAC> and <MAC>#2 in the order they connect, and
+// swap), and the room's friendly name for controllers (display-name, set when
+// the client has no name on the server yet: a rename in Snapweb stays).
+static void name_session_source(GstElement *source) {
+	const char *name = snapcast_session_room_name();
+	const char *id = snapcast_session_room_id();
+	GObjectClass *klass = G_OBJECT_GET_CLASS(source);
+	if (g_object_class_find_property(klass, "display-name") == NULL) {
+		Log_error("snapcast", "This snapsrc has no display-name: Snapweb "
+			  "shows the host name for this room (update the plugins)");
+		return;
+	}
+	if (id != NULL && *id)
+		g_object_set(G_OBJECT(source), "host-id", id, NULL);
+	if (name != NULL && *name)
+		g_object_set(G_OBJECT(source), "display-name", name, NULL);
+}
+
+// playbin's source-setup: a session's snapsrc gets the room's identity, and
+// leaves the volume to the sink if the sink has one.
 static void on_source_setup(GstElement *playbin, GstElement *source,
 			    gpointer unused) {
 	(void)playbin;
 	(void)unused;
-	if (!sink_volume_ || strcmp(G_OBJECT_TYPE_NAME(source), "GstSnapSrc") != 0)
+	if (strcmp(G_OBJECT_TYPE_NAME(source), "GstSnapSrc") != 0)
+		return;
+	name_session_source(source);
+	if (!sink_volume_)
 		return;
 	if (g_object_class_find_property(G_OBJECT_GET_CLASS(source),
 					 "apply-volume") == NULL) {
@@ -529,8 +554,6 @@ static void setup_session_volume(void) {
 		gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER,
 				  sink_buffer_probe, NULL, NULL);
 		gst_object_unref(pad);
-		g_signal_connect(G_OBJECT(player_), "source-setup",
-				 G_CALLBACK(on_source_setup), NULL);
 		g_signal_connect(G_OBJECT(player_), "notify::volume",
 				 G_CALLBACK(on_sink_volume_notify), NULL);
 		g_signal_connect(G_OBJECT(player_), "notify::mute",
@@ -1318,6 +1341,8 @@ static int output_gstreamer_init(void)
 	}
 
 	setup_session_volume();
+	g_signal_connect(G_OBJECT(player_), "source-setup",
+			 G_CALLBACK(on_source_setup), NULL);
 
 	if (pipewire_titles_) {
 		pw_sink_ = find_pipewiresink();

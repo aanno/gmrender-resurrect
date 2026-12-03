@@ -27,4 +27,12 @@ void snapcast_session_enable(int enable);
 // and on any error, NULL: play uri as it is. Blocks for at most a few seconds.
 char *snapcast_session_resolve(const char *uri);
 
+// The room, as Snapcast servers should know it: its UPnP friendly name (what
+// controllers such as Snapweb show) and UUID (a client id of its own, so that
+// several rooms on one host keep their ids, names and volumes from session to
+// session). Copied; call before playing.
+void snapcast_session_set_room(const char *name, const char *uuid);
+const char *snapcast_session_room_name(void);  // NULL: not set
+const char *snapcast_session_room_id(void);    // NULL: not set
+
 #endif /* _SNAPCAST_SESSION_H */

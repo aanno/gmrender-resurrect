@@ -101,6 +101,19 @@ static int transport_of_type(const char *value) {
 
 static const char *playable_accept_header(void);
 
+static char *room_name = NULL;
+static char *room_id = NULL;
+
+void snapcast_session_set_room(const char *name, const char *uuid) {
+	g_free(room_name);
+	g_free(room_id);
+	room_name = g_strdup(name);
+	room_id = g_strdup(uuid);
+}
+
+const char *snapcast_session_room_name(void) { return room_name; }
+const char *snapcast_session_room_id(void) { return room_id; }
+
 void snapcast_session_enable(int enable) {
 	enabled = enable;
 	if (enabled)
