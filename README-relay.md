@@ -7,7 +7,7 @@ the relay fits the Snapcast DLNA proof of concept, are in `docs/dlna.md` of
 gstreamer-snapcast-rs, "Alternative: a relay in gmrender".
 
 Status (2026-12-04): built on upstream master, without any Snapcast code, as a
-candidate for upstream. 13 unit tests pass, and it was tested end to end with two
+candidate for upstream. 16 unit tests pass, and it was tested end to end with two
 gmrenders in a devcontainer. The host test with BubbleUPnP (gstreamer-snapcast-rs
 `docs/testing-host.md`, test 26) and the merge into `aanno/fixes` are next.
 
@@ -30,7 +30,11 @@ Seek. It doesn't pass on volume or mute.
   Seek to the master's position.
 - **Stop on the master stops every room.** A room stopped by its own control point
   stays stopped until the master's next item.
-- **Two masters** leave each other out, with an error in the log.
+- **Two masters:** the one that started first stays the master. The other stops
+  relaying and plays along as a follower, as if it had no `--relay`, and relays
+  again once the first one says goodbye. Both log an error. (Until 2026-12-04 they
+  left each other out, so neither played along; host test 26 showed that this
+  helps nobody.)
 
 ## The code
 
@@ -70,10 +74,10 @@ alternative below relies on that.
 
 | File | Lines | What |
 |---|---|---|
-| `src/upnp_relay.h` | 131 | the interfaces and the rules, documented at the top |
-| `src/upnp_relay.c` | 667 | the rules: the master's state, one follower per renderer, joining, leaving, late joins, checks |
-| `src/upnp_relay_target.c` | 454 | discovery and SOAP |
-| `src/test_relay.c` | 536 | 13 GTest cases with fake renderers (`make check`) |
+| `src/upnp_relay.h` | 142 | the interfaces and the rules, documented at the top |
+| `src/upnp_relay.c` | 730 | the rules: the master's state, one follower per renderer, joining, leaving, late joins, checks |
+| `src/upnp_relay_target.c` | 459 | discovery and SOAP |
+| `src/test_relay.c` | 605 | 16 GTest cases with fake renderers (`make check`) |
 | changes to upstream files | about 140 | below |
 
 **What changes in upstream files:**
@@ -81,8 +85,9 @@ alternative below relies on that.
   notifies the observers also when already stopped; Play and Pause only when they
   worked. Also a separate fix: Seek accepts fractions of a second (`0:01:15.250`).
 - **`output_module.h` and `output.{c,h}`:** `controls_are_shared`, NULL by default.
-- **`upnp_device.{c,h}`:** a `relays` flag. When it is set, the description says
-  `<gmr:relay xmlns:gmr="urn:schemas-gmrender-resurrect:relay-1-0">1</gmr:relay>`.
+- **`upnp_device.{c,h}`:** `relay_since`, when this relay started (µs since the
+  epoch, 0 without `--relay`). When it is set, the description says
+  `<gmr:relay xmlns:gmr="urn:schemas-gmrender-resurrect:relay-1-0">SINCE</gmr:relay>`.
   The element has a prefix because libupnp's parser ignores a default namespace that is
   declared on the element itself.
 - **`main.c`:** the three options, `upnp_relay_init()` before the device starts, and
@@ -122,7 +127,17 @@ alternative below relies on that.
      tests.
 - **Failures:** after 3 failed calls in a row a follower is dropped. Discovery finds it
   again later.
-- **Rejected renderers** (filtered out, another master) are remembered by UDN, so that
+- **Two relays:** a relay that finds another one compares their start times from
+  the description marks (the UDN decides a tie), so both reach the same verdict
+  without talking to each other.
+  - The later one quits its followers and follows nobody. While it is stepped
+    down, discovery asks it about no one.
+  - The earlier one treats the later one as an ordinary follower.
+  - When the earlier one says goodbye (BYEBYE), the later one relays again; its
+    followers are found at the next search (within a minute). A relay that
+    vanishes without a goodbye (a crash) leaves the other stepped down until it
+    is restarted.
+- **Rejected renderers** (filtered out by name) are remembered by UDN, so that
   their descriptions aren't read again on every announcement. A BYEBYE clears the
   entry, because a renderer may come back without `--relay`.
 - **Discovery:**
@@ -145,7 +160,9 @@ alternative below relies on that.
 - the end of a track is no own stop;
 - an unreachable follower is dropped;
 - names select followers;
-- another master is left out.
+- a room that played its own music after its own Stop joins when that ends;
+- two relays: a later one follows, an earlier one makes us step down (and
+  we relay again when it is gone), the UDN decides a tie.
 
 End to end in the devcontainer: two gmrenders, `fakesink sync=true`, a file from an
 HTTP server with Range support. Seeks need Range: Python's `http.server` has no Range
@@ -278,7 +295,7 @@ master can be any renderer: a TV, a DLNA speaker, an unchanged gmrender.
 - `TransportState` comes from the events;
 - `output_get_position` becomes the master's `GetPositionInfo`;
 - `controls_are_shared` becomes an option, on with Snapcast sessions.
-- The two-master check turns into: a master must not also be one of its own
+- The two-relay check turns into: a master must not also be one of its own
   followers.
 
 **Pros:**
@@ -322,12 +339,12 @@ Whatever the language, the program needs the same parts:
   HTTP server for the `NOTIFY` callbacks, and parsing `LastChange`;
 - the inference (the table above), and the rules.
 
-The rules and their 13 test cases exist in C. In any other language, the C tests serve
+The rules and their 16 test cases exist in C. In any other language, the C tests serve
 as the specification to port.
 
 | | Reuse | Libraries | Fits | Effort (estimate) |
 |---|---|---|---|---|
-| **C** | `upnp_relay.c` and `upnp_relay_target.c` almost unchanged (about 1,100 lines and the tests) | libupnp (control point, `UpnpSubscribe`, events), GLib | gmrender: the same code, the same dependencies; could even be a second program in the gmrender tree | about a day: new are the subscription, `LastChange` parsing, the inference and `main` (about 500 lines) |
+| **C** | `upnp_relay.c` and `upnp_relay_target.c` almost unchanged (about 1,200 lines and the tests) | libupnp (control point, `UpnpSubscribe`, events), GLib | gmrender: the same code, the same dependencies; could even be a second program in the gmrender tree | about a day: new are the subscription, `LastChange` parsing, the inference and `main` (about 500 lines) |
 | **Rust** | none; port the rules and tests | `rupnp` 3.0: discovery, actions, and subscriptions behind its `subscribe` feature, with renewal; tokio | this repo: its language, its runtime, its test style; GStreamer-free, so it could live in the shared server daemon later | about two days |
 | **Go** | none; port the rules and tests | `huin/goupnp`: discovery and generated AVTransport clients; eventing not confirmed, possibly a SUBSCRIBE/NOTIFY of our own (small in Go) | dms, our other fork: one static binary, easy to build for ARM (a Raspberry Pi) | about two days |
 | **Python** (prototype) | none | `async_upnp_client`, the library behind Home Assistant's DLNA integration: discovery, actions, events, and a DLNA renderer abstraction | nothing here; another runtime to ship | half a day for a prototype |

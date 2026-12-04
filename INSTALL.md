@@ -159,9 +159,10 @@ Which rooms play along:
  * A renderer that doesn't answer is dropped, and found again when it is
    back.
 
-Only one renderer should have `--relay`. If two do, each leaves the other
-out and says so in its log; otherwise they would pass every command back
-and forth.
+Only one renderer should have `--relay`. If two do, the one that started
+first stays the master. The other stops relaying and plays along as a
+follower, as if it had no `--relay`, until the first one is gone. Both say
+so in their logs.
 
 Every renderer fetches the media itself and plays it with its own clock, so
 the rooms are not in exact sync: often within a few tens of milliseconds,
