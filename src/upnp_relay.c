@@ -282,6 +282,7 @@ static void handle_set_uri(struct follower *f, const char *uri,
 		join(f, uri, meta);
 	} else {
 		leave(f, "it plays something of its own");
+		f->stopped_by_own = 0;  // see check()
 		Log_info("relay", "%s is busy (%s), left alone",
 			 f->target->name, state);
 	}
@@ -432,7 +433,12 @@ static void check(struct follower *f) {
 			leave(f, "stopped by its own control point");
 			f->stopped_by_own = 1;
 		}
-	} else if (is_idle(state) && master_plays && !f->stopped_by_own) {
+	} else if (!is_idle(state)) {
+		// It plays something of its own now: its earlier Stop no
+		// longer matters. When its own music ends (or is stopped),
+		// it joins right away.
+		f->stopped_by_own = 0;
+	} else if (master_plays && !f->stopped_by_own) {
 		join_late(f);
 	}
 	g_free(state);

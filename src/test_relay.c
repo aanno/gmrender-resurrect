@@ -398,6 +398,30 @@ static void test_own_stop_sticks_until_the_next_item(void) {
 	lose(f);
 }
 
+static void test_own_music_after_own_stop_then_joins(void) {
+	reset();
+	struct fake *f = fake_new("porch", "uuid:p1", "STOPPED", "");
+	upnp_relay_target_found(&f->base);
+	master_set_uri("http://a");
+	master_play();
+	master_position_ = 30 * (gint64) 1000000000;
+	upnp_relay_flush();
+	ASSERT_CALLS(f, "set_uri http://a; play 1");
+
+	// Its own control point stops it (it stays stopped), then plays
+	// something of its own, then stops that.
+	fake_set(f, "STOPPED", NULL);
+	settle();
+	settle();
+	fake_set(f, "PLAYING", "http://own");
+	settle();
+	fake_set(f, "STOPPED", NULL);
+	settle();
+	// Its own music is over: it joins right away, not at the next item.
+	ASSERT_CALLS(f, "set_uri http://a; play 1; seek REL_TIME 0:00:30.000");
+	lose(f);
+}
+
 static void test_next_uri_and_gapless_switch(void) {
 	reset();
 	struct fake *f = fake_new("attic", "uuid:a1", "STOPPED", "");
@@ -521,6 +545,8 @@ int main(int argc, char **argv) {
 			test_shared_controls_are_not_forwarded);
 	g_test_add_func("/relay/own-stop-sticks-until-the-next-item",
 			test_own_stop_sticks_until_the_next_item);
+	g_test_add_func("/relay/own-music-after-own-stop-then-joins",
+			test_own_music_after_own_stop_then_joins);
 	g_test_add_func("/relay/next-uri-and-gapless-switch",
 			test_next_uri_and_gapless_switch);
 	g_test_add_func("/relay/end-of-track-is-no-own-stop",
