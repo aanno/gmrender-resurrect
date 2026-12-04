@@ -689,14 +689,26 @@ static void print_upnp_time(char *result, size_t size, gint64 t) {
 	snprintf(result, size, "%d:%02d:%02d", hour, minute, second);
 }
 
+// "H+:MM:SS[.F+]" (AVTransport, section 2.2.15); the fraction is decimal
+// (the "F0/F1" form is not supported).
 static gint64 parse_upnp_time(const char *time_string) {
 	int hour = 0;
 	int minute = 0;
 	int second = 0;
-	sscanf(time_string, "%d:%02d:%02d", &hour, &minute, &second);
-	const gint64 seconds = (hour * 3600 + minute * 60 + second);
+	int consumed = 0;
+	sscanf(time_string, "%d:%02d:%02d%n",
+	       &hour, &minute, &second, &consumed);
 	const gint64 one_sec_unit = 1000000000LL;
-	return one_sec_unit * seconds;
+	gint64 nanos = one_sec_unit * (hour * 3600 + minute * 60 + second);
+	if (consumed > 0 && time_string[consumed] == '.') {
+		gint64 digit_unit = one_sec_unit / 10;
+		for (const char *p = time_string + consumed + 1;
+		     *p >= '0' && *p <= '9' && digit_unit > 0; ++p) {
+			nanos += (*p - '0') * digit_unit;
+			digit_unit /= 10;
+		}
+	}
+	return nanos;
 }
 
 // We constantly update the track time to event about it to our clients.
