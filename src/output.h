@@ -78,5 +78,7 @@ int output_get_mute(int *m);
 int output_set_mute(int m);
 void output_set_volume_callback(output_volume_cb_t callback);
 void output_set_uri_callback(output_uri_cb_t callback);
+// Do Pause and Seek act on every room already? See output_module.h.
+int output_controls_are_shared(void);
 
 #endif /* _OUTPUT_H */

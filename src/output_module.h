@@ -61,6 +61,26 @@ struct output_module {
 	// Optional: the callback for items the output switched to by itself.
 	// (PoC: a room moved to another Snapcast session, output_gstreamer.c.)
 	void (*set_uri_callback)(output_uri_cb_t callback);
+
+	// Optional: do Pause and Seek on this renderer already act on every
+	// other room that plays along with it?
+	//
+	// Usually they don't: each room plays its own copy of the media, and a
+	// Pause here pauses only this room. But some outputs play a stream
+	// that several rooms share and that is controlled in one place, e.g.
+	// a Snapcast session: a Pause sent here pauses the session, and with
+	// it every room that plays it; a Seek moves all of them.
+	//
+	// This matters for the relay (upnp_relay.h), which passes this
+	// renderer's actions on to other renderers. If Pause and Seek reach
+	// them anyway, the relay must not forward them as well: they would
+	// act twice (a second seek is an audible glitch). For the same reason
+	// a room that joins late doesn't need a Seek to the current position.
+	//
+	// Returns 1 if Pause and Seek are shared right now (e.g. only while a
+	// session plays), else 0. NULL, as for most outputs: never shared,
+	// and the relay forwards Pause and Seek.
+	int (*controls_are_shared)(void);
 };
 
 #endif
