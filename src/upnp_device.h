@@ -42,7 +42,17 @@ struct upnp_device_descriptor {
 	const char *mime_filter;
 	struct icon **icons;
 	struct service **services;
+	// This renderer relays to others (--relay). Said in the description,
+	// so that two relays don't pass commands back and forth.
+	int relays;
 };
+
+// The element that marks a relay in a device description, in a namespace
+// of its own: <gmr:relay xmlns:gmr="UPNP_RELAY_NAMESPACE">1</gmr:relay>.
+// (With a prefix: libupnp's parser ignores a default namespace declared on
+// the element itself.)
+#define UPNP_RELAY_NAMESPACE "urn:schemas-gmrender-resurrect:relay-1-0"
+#define UPNP_RELAY_ELEMENT "relay"  // the local name
 
 // ..  and this 'device'. This is an opaque type containing internals.
 struct upnp_device;

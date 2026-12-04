@@ -646,6 +646,13 @@ static struct xmldoc *generate_desc(struct upnp_device_descriptor *device_def)
 	}
 	child=gen_desc_servicelist(device_def, doc);
 	xmlelement_add_element(doc, parent, child);
+	if (device_def->relays) {
+		child = xmlelement_new(doc, "gmr:" UPNP_RELAY_ELEMENT);
+		xmlelement_set_attribute(doc, child, "xmlns:gmr",
+					 UPNP_RELAY_NAMESPACE);
+		xmlelement_add_text(doc, child, "1");
+		xmlelement_add_element(doc, parent, child);
+	}
 
 	return doc;
 }

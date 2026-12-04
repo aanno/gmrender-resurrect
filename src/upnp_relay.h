@@ -27,8 +27,10 @@
  * point sends (SetAVTransportURI, SetNextAVTransportURI, Play, Stop, Pause,
  * Seek) on to the other renderers on the network, the followers, as a control
  * point would. Volume and mute are not passed on: each room keeps its own.
- * Followers are ordinary renderers and never relay themselves, so commands
- * can't loop.
+ * Followers are ordinary renderers. A renderer that relays itself
+ * (it says so in its device description) is another master: it is left out
+ * with an error in the log, since two masters following each other would
+ * pass every command back and forth.
  *
  * Which renderers follow:
  *  - all renderers that are discovered (SSDP), except this one;
@@ -60,6 +62,7 @@
 struct relay_target {
 	const char *name;  // friendly name
 	const char *id;    // UDN, e.g. "uuid:..."
+	int relays;        // it relays itself: another master, never followed
 
 	// The transport state (e.g. "PLAYING", "STOPPED") and the current
 	// URI ("" if none); both to be g_free()d by the caller.
@@ -112,7 +115,8 @@ int upnp_relay_discovery_start(void);
 // gone), or destroys it right away. Returns 1 if taken over, else 0.
 int upnp_relay_target_found(struct relay_target *target);
 
-// A renderer said goodbye (UDN). Its follower, if any, ends.
+// A renderer said goodbye (UDN). Its follower, if any, ends; if it was
+// left out, it is looked at again when it comes back.
 void upnp_relay_target_lost(const char *id);
 
 // Is a target with this UDN followed already, or known not to follow?

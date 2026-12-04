@@ -477,6 +477,24 @@ static void test_names_select_followers(void) {
 	g_assert_true(self->destroyed && tv->destroyed && other->destroyed);
 	lose(kitchen);
 	lose(by_udn);
+	struct relay_options defaults = { TRUE, NULL, NULL };
+	upnp_relay_init(&defaults, "uuid:master");
+}
+
+static void test_another_master_is_left_out(void) {
+	reset();
+	struct fake *master = fake_new("den", "uuid:d1", "STOPPED", "");
+	master->base.relays = 1;
+	g_assert_cmpint(upnp_relay_target_found(&master->base), ==, 0);
+	g_assert_true(master->destroyed);
+	g_assert_true(upnp_relay_has_target("uuid:d1"));
+	// Once it is gone, it is looked at again (it may come back without
+	// --relay).
+	upnp_relay_target_lost("uuid:d1");
+	g_assert_false(upnp_relay_has_target("uuid:d1"));
+	struct fake *back = fake_new("den", "uuid:d1", "STOPPED", "");
+	g_assert_cmpint(upnp_relay_target_found(&back->base), ==, 1);
+	lose(back);
 }
 
 int main(int argc, char **argv) {
@@ -512,5 +530,7 @@ int main(int argc, char **argv) {
 	// Last: it changes the options.
 	g_test_add_func("/relay/names-select-followers",
 			test_names_select_followers);
+	g_test_add_func("/relay/another-master-is-left-out",
+			test_another_master_is_left_out);
 	return g_test_run();
 }

@@ -297,6 +297,7 @@ int main(int argc, char **argv)
 	if (upnp_renderer == NULL) {
 		return EXIT_FAILURE;
 	}
+	upnp_renderer->relays = relay.enabled;
 
 	rc = output_init(output);
 	if (rc != 0) {

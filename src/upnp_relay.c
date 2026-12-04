@@ -563,6 +563,7 @@ static const char *why_not_follow(const struct relay_target *t) {
 	if (!enabled_) return "the relay is off";
 	if (own_id_ != NULL && strcmp(t->id, own_id_) == 0) return "";
 	if (find(t->id) != NULL) return "";
+	if (t->relays) return "it relays too";
 	if (any_matches(options_.except, t)) return "named in --relay-except";
 	if (options_.to != NULL && !any_matches(options_.to, t))
 		return "not named in --relay-to";
@@ -576,7 +577,12 @@ int upnp_relay_target_found(struct relay_target *t) {
 		if (enabled_ && find(t->id) == NULL)
 			g_hash_table_add(ignored_, g_strdup(t->id));
 		g_mutex_unlock(&mutex_);
-		if (*why_not)
+		if (t->relays && *why_not)
+			Log_error("relay", "%s (%s) relays too. Two masters "
+				  "would pass every command back and forth, "
+				  "so it is left out. Use --relay on one "
+				  "renderer only.", t->name, t->id);
+		else if (*why_not)
 			Log_info("relay", "Not relaying to %s (%s): %s",
 				 t->name, t->id, why_not);
 		t->destroy(t);
@@ -598,6 +604,8 @@ void upnp_relay_target_lost(const char *id) {
 	struct follower *f = find(id);
 	if (f != NULL)
 		g_async_queue_push(f->queue, command_new(CMD_QUIT, NULL, NULL));
+	if (ignored_ != NULL)
+		g_hash_table_remove(ignored_, id);
 	g_mutex_unlock(&mutex_);
 }
 
@@ -613,12 +621,21 @@ int upnp_relay_init(const struct relay_options *options, const char *own_id) {
 	g_mutex_lock(&mutex_);
 	enabled_ = 1;
 	options_.enabled = TRUE;
+	const int again = ignored_ != NULL;  // tests set other options
+	g_strfreev(options_.to);
+	g_strfreev(options_.except);
+	g_free(own_id_);
 	options_.to = g_strdupv(options->to);
 	options_.except = g_strdupv(options->except);
 	own_id_ = g_strdup(own_id);
-	ignored_ = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	if (again)
+		g_hash_table_remove_all(ignored_);
+	else
+		ignored_ = g_hash_table_new_full(g_str_hash, g_str_equal,
+						 g_free, NULL);
 	g_mutex_unlock(&mutex_);
-	if (upnp_transport_add_observer(&relay_observer) != 0) return -1;
+	if (!again && upnp_transport_add_observer(&relay_observer) != 0)
+		return -1;
 	Log_info("relay", "This renderer relays to %s",
 		 options->to ? "the renderers named with --relay-to"
 		 : "all other renderers");

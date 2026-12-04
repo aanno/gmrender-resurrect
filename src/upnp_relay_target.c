@@ -43,6 +43,7 @@
 #include <ixml.h>
 
 #include "logging.h"
+#include "upnp_device.h"
 #include "upnp_compat.h"
 
 #define RENDERER_TYPE "urn:schemas-upnp-org:device:MediaRenderer:1"
@@ -272,6 +273,19 @@ static char *child_text(IXML_Element *element, const char *tag) {
 }
 
 // The AVTransport service of a device: its control URL (absolute) and type.
+// Does the device say that it relays itself (UPNP_RELAY_ELEMENT)?
+static int relays(IXML_Element *device) {
+	IXML_NodeList *nodes = ixmlElement_getElementsByTagNameNS(
+		device, UPNP_RELAY_NAMESPACE, UPNP_RELAY_ELEMENT);
+	if (nodes == NULL) return 0;
+	IXML_Node *node = ixmlNodeList_item(nodes, 0);
+	IXML_Node *text = node ? ixmlNode_getFirstChild(node) : NULL;
+	const char *value = text ? ixmlNode_getNodeValue(text) : NULL;
+	const int result = value != NULL && strcmp(value, "1") == 0;
+	ixmlNodeList_free(nodes);
+	return result;
+}
+
 static int find_avtransport(IXML_Element *device, const char *base,
 			    char **control_url, char **service_type) {
 	IXML_NodeList *services =
@@ -331,6 +345,7 @@ static void fetch_description(gpointer data, gpointer unused) {
 				struct upnp_target *t = target_new(
 					name ? name : id, id,
 					control_url, service_type);
+				t->base.relays = relays(device);
 				upnp_relay_target_found(&t->base);
 			}
 			g_free(type);
