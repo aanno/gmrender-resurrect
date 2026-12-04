@@ -986,7 +986,13 @@ static char *session_uri_with_stream(const char *uri, const char *stream) {
 // stream, and snapsrc followed it (gstreamer-snapcast-rs
 // docs/dlna-snapcast-protocol.md). Play that session from now on (a Stop and
 // Play rejoins it), and show its item to the control point.
-static void session_moved(const char *stream, const char *url) {
+static void meta_set(const char **field, const char *value) {
+	free((char *)*field);
+	*field = (value != NULL && *value) ? strdup(value) : NULL;
+}
+
+static void session_moved(const GstStructure *s, const char *stream) {
+	const char *url = gst_structure_get_string(s, "url");
 	Log_info("snapcast", "The room moved to stream %s (%s)", stream,
 		 url ? url : "no item URL");
 	char *moved = session_uri_with_stream(player_uri_, stream);
@@ -1001,8 +1007,15 @@ static void session_moved(const char *stream, const char *url) {
 	}
 	if (url != NULL && *url && uri_cb_ != NULL) {
 		uri_cb_(url);
-		// The new stream's tags may have come first: show them again.
-		if (meta_update_callback_ && song_meta_.title && *song_meta_.title)
+		// The last tags belong to the old item (the new stream's tags
+		// come later, through the pipeline: 0.9 s in host test 25). The
+		// message names the new item: show that. Without a title yet,
+		// the tags show it when they come (they differ from none).
+		SongMetaData_clear(&song_meta_);
+		meta_set(&song_meta_.title, gst_structure_get_string(s, "title"));
+		meta_set(&song_meta_.artist, gst_structure_get_string(s, "artist"));
+		meta_set(&song_meta_.album, gst_structure_get_string(s, "album"));
+		if (meta_update_callback_ && song_meta_.title)
 			meta_update_callback_(&song_meta_);
 	}
 }
@@ -1013,7 +1026,7 @@ static void handle_session_message(const GstStructure *s) {
 	const char *stream = gst_structure_get_string(s, "stream");
 	if (stream != NULL && *stream) {
 		if (session_.stream && strcmp(stream, session_.stream) != 0)
-			session_moved(stream, gst_structure_get_string(s, "url"));
+			session_moved(s, stream);
 		if (!session_.stream || strcmp(stream, session_.stream) != 0) {
 			g_free(session_.stream);
 			session_.stream = g_strdup(stream);
