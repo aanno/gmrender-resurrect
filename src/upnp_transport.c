@@ -45,6 +45,7 @@
 #include "upnp_service.h"
 #include "upnp_device.h"
 #include "variable-container.h"
+#include "logging.h"
 #include "xmlescape.h"
 
 #define TRANSPORT_TYPE "urn:schemas-upnp-org:service:AVTransport:1"
@@ -548,6 +549,32 @@ static void update_meta_from_stream(const struct SongMetaData *meta) {
 	free(didl);
 }
 
+/* Observers of the actions (see upnp_transport.h). */
+
+#define MAX_OBSERVERS 4
+static const struct transport_observer *observers_[MAX_OBSERVERS];
+static int observer_count_ = 0;
+
+int upnp_transport_add_observer(const struct transport_observer *observer)
+{
+	if (observer_count_ >= MAX_OBSERVERS) {
+		Log_error("transport", "Too many observers, not adding %s",
+			  observer->name);
+		return -1;
+	}
+	observers_[observer_count_++] = observer;
+	return 0;
+}
+
+// Calls 'callback' with 'args' (in parentheses) on every observer that has it.
+#define NOTIFY_OBSERVERS(callback, args)				\
+	do {								\
+		for (int i_ = 0; i_ < observer_count_; ++i_) {		\
+			if (observers_[i_]->callback != NULL)		\
+				observers_[i_]->callback args;		\
+		}							\
+	} while (0)
+
 /* UPnP action handlers */
 
 static int set_avtransport_uri(struct action_event *event)
@@ -577,6 +604,7 @@ static int set_avtransport_uri(struct action_event *event)
 	output_set_uri(uri, (requires_meta_update
 			     ? update_meta_from_stream
 			     : NULL));
+	NOTIFY_OBSERVERS(set_uri, (uri, meta ? meta : ""));
 	service_unlock();
 
 	return 0;
@@ -604,6 +632,7 @@ static int set_next_avtransport_uri(struct action_event *event)
 		rc = -1;
 	} else {
 		replace_var(TRANSPORT_VAR_NEXT_AV_URI_META, next_uri_meta);
+		NOTIFY_OBSERVERS(set_next_uri, (next_uri, next_uri_meta));
 	}
 
 	service_unlock();
@@ -736,7 +765,8 @@ static int stop(struct action_event *event)
 	service_lock();
 	switch (transport_state_) {
 	case TRANSPORT_STOPPED:
-		// nothing to change.
+		// nothing to change here, but observers may have more to stop.
+		NOTIFY_OBSERVERS(stop, ());
 		break;
 	case TRANSPORT_PLAYING:
 	case TRANSPORT_TRANSITIONING:
@@ -745,6 +775,7 @@ static int stop(struct action_event *event)
 	case TRANSPORT_PAUSED_PLAYBACK:
 		output_stop();
 		change_transport_state(TRANSPORT_STOPPED);
+		NOTIFY_OBSERVERS(stop, ());
 		break;
 
 	case TRANSPORT_NO_MEDIA_PRESENT:
@@ -827,6 +858,10 @@ static int play(struct action_event *event)
 		rc = -1;
 		break;
 	}
+	if (rc == 0) {
+		const char *speed = upnp_get_string(event, "Speed");
+		NOTIFY_OBSERVERS(play, (speed ? speed : "1"));
+	}
 	service_unlock();
 
 	return rc;
@@ -861,6 +896,8 @@ static int pause_stream(struct action_event *event)
 			       get_var(TRANSPORT_VAR_CUR_TRANSPORT_ACTIONS));
 		rc = -1;
         }
+	if (rc == 0)
+		NOTIFY_OBSERVERS(pause, ());
 	service_unlock();
 
 	return rc;
@@ -884,6 +921,7 @@ static int seek(struct action_event *event)
 			// TRANSITION mode ?
 			// (gstreamer will go into PAUSE, then PLAYING)
 			replace_var(TRANSPORT_VAR_REL_TIME_POS, target);
+			NOTIFY_OBSERVERS(seek, (unit, target));
 		}
 		service_unlock();
 	}
