@@ -78,7 +78,7 @@ alternative below relies on that.
 | `src/upnp_relay.c` | 730 | the rules: the master's state, one follower per renderer, joining, leaving, late joins, checks |
 | `src/upnp_relay_target.c` | 459 | discovery and SOAP |
 | `src/test_relay.c` | 605 | 16 GTest cases with fake renderers (`make check`) |
-| changes to upstream files | about 140 | below |
+| changes to upstream files | about 160 | below |
 
 **What changes in upstream files:**
 - **`upnp_transport.{c,h}`:** the observers, and one call after each action. Stop
@@ -181,8 +181,13 @@ support, and seeks failed with it. Late joiners ended within 13 ms of the master
 
 ## Ways to offer it
 
-About 2,000 new lines; of these, about 140 change upstream's files. Four ways, which
-can be combined.
+About 2,140 new lines in a pull request (2026-12-04; this file isn't part of it):
+- about 160 change upstream's files;
+- about 1,330 are the relay's own files: 975 of code, the rest comments and blank
+  lines;
+- 605 are the unit test, and 38 the documentation.
+
+Four ways, which can be combined.
 
 ### 1. A pull request, split in two
 
@@ -198,7 +203,7 @@ Reviewers see the small part that touches their code first; the rest sits apart.
 ### 2. A fork with only the relay
 
 Feasible, and cheap to keep:
-- **Few conflicts:** they can only come from the ~140 lines in upstream files, which are
+- **Few conflicts:** they can only come from the ~160 lines in upstream files, which are
   small additions in a few places. Upstream changes rarely (its README says so), so
   merging its `master` into `aanno/relay` now and then will mostly be conflict-free.
   `make check` shows whether the relay still works.
