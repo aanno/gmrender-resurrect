@@ -217,3 +217,10 @@ int output_set_mute(int value) {
 	}
 	return -1;
 }
+
+int output_controls_are_shared(void) {
+	if (output_module && output_module->controls_are_shared) {
+		return output_module->controls_are_shared();
+	}
+	return 0;
+}

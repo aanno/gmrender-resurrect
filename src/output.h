@@ -58,5 +58,7 @@ int output_get_volume(float *v);
 int output_set_volume(float v);
 int output_get_mute(int *m);
 int output_set_mute(int m);
+// Do Pause and Seek act on every room already? See output_module.h.
+int output_controls_are_shared(void);
 
 #endif /* _OUTPUT_H */
