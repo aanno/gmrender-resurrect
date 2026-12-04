@@ -11,12 +11,19 @@ gmediarender_SOURCES = main.c git-version.h \
 	output.c output.h \
 	logging.h logging.c \
 	xmldoc.c xmldoc.h \
-	xmlescape.c xmlescape.h
+	xmlescape.c xmlescape.h \
+	upnp_relay.c upnp_relay.h upnp_relay_target.c
 
 if HAVE_GST
 gmediarender_SOURCES += \
 	output_gstreamer.c  output_gstreamer.h
 endif
+
+# The relay's rules, with fake renderers (no network): make check
+check_PROGRAMS = test_relay
+TESTS = test_relay
+test_relay_SOURCES = test_relay.c upnp_relay.c upnp_relay.h logging.c
+test_relay_LDADD = $(GLIB_LIBS)
 
 BUILT_SOURCES = git-version.h
 EXTRA_DIST = git-version.h
