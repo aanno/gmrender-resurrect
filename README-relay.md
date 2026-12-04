@@ -313,6 +313,68 @@ reliably; Seek and "stop vs end of track" are guesses. For rooms that can't hear
 other, that is likely good enough. With Snapcast sessions, Pause and Seek go through
 the session anyway, so there the guesses matter less still.
 
+#### Which language for the standalone relay? (2026-12-04)
+
+Whatever the language, the program needs the same parts:
+- discovery (SSDP);
+- SOAP calls to the followers and to the master (`GetPositionInfo`);
+- an event subscription to the master: GENA `SUBSCRIBE` and its renewal, a small
+  HTTP server for the `NOTIFY` callbacks, and parsing `LastChange`;
+- the inference (the table above), and the rules.
+
+The rules and their 13 test cases exist in C. In any other language, the C tests serve
+as the specification to port.
+
+| | Reuse | Libraries | Fits | Effort (estimate) |
+|---|---|---|---|---|
+| **C** | `upnp_relay.c` and `upnp_relay_target.c` almost unchanged (about 1,100 lines and the tests) | libupnp (control point, `UpnpSubscribe`, events), GLib | gmrender: the same code, the same dependencies; could even be a second program in the gmrender tree | about a day: new are the subscription, `LastChange` parsing, the inference and `main` (about 500 lines) |
+| **Rust** | none; port the rules and tests | `rupnp` 3.0: discovery, actions, and subscriptions behind its `subscribe` feature, with renewal; tokio | this repo: its language, its runtime, its test style; GStreamer-free, so it could live in the shared server daemon later | about two days |
+| **Go** | none; port the rules and tests | `huin/goupnp`: discovery and generated AVTransport clients; eventing not confirmed, possibly a SUBSCRIBE/NOTIFY of our own (small in Go) | dms, our other fork: one static binary, easy to build for ARM (a Raspberry Pi) | about two days |
+| **Python** (prototype) | none | `async_upnp_client`, the library behind Home Assistant's DLNA integration: discovery, actions, events, and a DLNA renderer abstraction | nothing here; another runtime to ship | half a day for a prototype |
+
+**C** is the fastest way to a working tool, and the rules are proven code. What speaks
+against it: it is the only C component that isn't part of a renderer. Also, a
+long-running service that parses XML from any device on the LAN is where C's memory
+safety hurts most.
+
+**Rust** costs the port, but has two advantages:
+- **The project's language:** the relay is maintained like the rest of
+  gstreamer-snapcast-rs, with the same tooling, `make check` and conventions.
+- **A path into the daemon:** the daemon knows the Snapcast sessions, and it serves
+  Snapweb. A relay inside it could take its groups from Snapweb ("these rooms play
+  together") instead of the command line. With a session as the master, it needs no
+  inference at all. That is the "group set at run time" from `docs/dlna.md`, which no
+  other option gives.
+
+**Go** suits a standalone tool for everyone (one binary, any platform), and dms
+shows we can maintain Go. But it adds the relay to a code base that has nothing to do
+with relaying, and the daemon path isn't open.
+
+**Python with `async_upnp_client`** is not for shipping here. It is the quickest way to
+test the inference against real renderers, though: TVs, speakers, BubbleUPnP as the
+control point. Home Assistant has already met many renderers' quirks (flaky
+subscriptions, missing events), and the library handles them.
+
+**Recommendation:**
+1. **Rust in this repo**, as a GStreamer-free crate (a library and a small binary),
+   if the standalone relay is to become part of the project, and especially if
+   Snapweb groups should drive it later.
+2. **C**, reusing the gmrender code, if a working tool for plain DLNA is wanted
+   quickly and the daemon path doesn't matter.
+3. Either way, first check the inference against real renderers. A short prototype
+   (Python, or the C code) answers what can't be learned from gmrender alone: how
+   quickly other renderers send `LastChange`, and whether a Seek and the end of a
+   track can be told apart reliably.
+
+Library facts, to confirm before choosing:
+- `rupnp`'s subscription API (feature `subscribe`, `subscribe()` with a timeout,
+  `renew()`): [docs.rs, rupnp](https://docs.rs/rupnp),
+  [its subscribe example](https://docs.rs/crate/rupnp/latest/source/examples/subscribe.rs).
+- `async_upnp_client`'s DLNA profile and event handler:
+  [PyPI](https://pypi.org/project/async-upnp-client),
+  [dlna.py](https://sources.debian.org/src/async-upnp-client/0.45.0-2/async_upnp_client/profiles/dlna.py).
+- `goupnp`'s eventing support: not found, to check in its repository.
+
 ### Summary
 
 | | Upstream must take | Master | Precision | Distribution |
