@@ -505,20 +505,59 @@ static void test_names_select_followers(void) {
 	upnp_relay_init(&defaults, "uuid:master");
 }
 
-static void test_another_master_is_left_out(void) {
+static void test_a_later_relay_follows(void) {
 	reset();
-	struct fake *master = fake_new("den", "uuid:d1", "STOPPED", "");
-	master->base.relays = 1;
-	g_assert_cmpint(upnp_relay_target_found(&master->base), ==, 0);
-	g_assert_true(master->destroyed);
-	g_assert_true(upnp_relay_has_target("uuid:d1"));
-	// Once it is gone, it is looked at again (it may come back without
-	// --relay).
-	upnp_relay_target_lost("uuid:d1");
-	g_assert_false(upnp_relay_has_target("uuid:d1"));
-	struct fake *back = fake_new("den", "uuid:d1", "STOPPED", "");
-	g_assert_cmpint(upnp_relay_target_found(&back->base), ==, 1);
-	lose(back);
+	struct fake *f = fake_new("den", "uuid:d1", "STOPPED", "");
+	f->base.relay_since = upnp_relay_since() + 1;  // started after us
+	g_assert_cmpint(upnp_relay_target_found(&f->base), ==, 1);
+	master_set_uri("http://a");
+	master_play();
+	upnp_relay_flush();
+	ASSERT_CALLS(f, "set_uri http://a; play 1");
+	lose(f);
+}
+
+static void test_an_earlier_relay_makes_us_step_down(void) {
+	reset();
+	struct fake *f = fake_new("hall", "uuid:h3", "STOPPED", "");
+	g_assert_cmpint(upnp_relay_target_found(&f->base), ==, 1);
+
+	// Another relay, started before us: we stop relaying ...
+	struct fake *first = fake_new("loft", "uuid:l1", "STOPPED", "");
+	first->base.relay_since = upnp_relay_since() - 1;
+	g_assert_cmpint(upnp_relay_target_found(&first->base), ==, 0);
+	g_assert_true(first->destroyed);
+	lose(f);  // its follower ends (lose() waits for that)
+	// ... and follow nobody, as if without --relay.
+	struct fake *g = fake_new("hall", "uuid:h3", "STOPPED", "");
+	g_assert_true(upnp_relay_has_target("uuid:h3"));
+	g_assert_cmpint(upnp_relay_target_found(&g->base), ==, 0);
+	g_assert_true(g->destroyed);
+	master_set_uri("http://a");
+	master_play();
+	upnp_relay_flush();
+	ASSERT_CALLS(g, "");
+
+	// The earlier relay says goodbye: we relay again.
+	upnp_relay_target_lost("uuid:l1");
+	g_assert_false(upnp_relay_has_target("uuid:h3"));
+	struct fake *h = fake_new("hall", "uuid:h3", "STOPPED", "");
+	g_assert_cmpint(upnp_relay_target_found(&h->base), ==, 1);
+	lose(h);
+}
+
+static void test_same_start_the_udn_decides(void) {
+	reset();
+	// Our UDN is "uuid:master": "uuid:a..." sorts before it, "uuid:z..."
+	// after.
+	struct fake *later = fake_new("z", "uuid:z1", "STOPPED", "");
+	later->base.relay_since = upnp_relay_since();
+	g_assert_cmpint(upnp_relay_target_found(&later->base), ==, 1);
+	lose(later);
+	struct fake *first = fake_new("a", "uuid:a1", "STOPPED", "");
+	first->base.relay_since = upnp_relay_since();
+	g_assert_cmpint(upnp_relay_target_found(&first->base), ==, 0);
+	upnp_relay_target_lost("uuid:a1");  // relay again, for later tests
 }
 
 int main(int argc, char **argv) {
@@ -556,7 +595,11 @@ int main(int argc, char **argv) {
 	// Last: it changes the options.
 	g_test_add_func("/relay/names-select-followers",
 			test_names_select_followers);
-	g_test_add_func("/relay/another-master-is-left-out",
-			test_another_master_is_left_out);
+	g_test_add_func("/relay/a-later-relay-follows",
+			test_a_later_relay_follows);
+	g_test_add_func("/relay/an-earlier-relay-makes-us-step-down",
+			test_an_earlier_relay_makes_us_step_down);
+	g_test_add_func("/relay/same-start-the-udn-decides",
+			test_same_start_the_udn_decides);
 	return g_test_run();
 }

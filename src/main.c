@@ -297,7 +297,6 @@ int main(int argc, char **argv)
 	if (upnp_renderer == NULL) {
 		return EXIT_FAILURE;
 	}
-	upnp_renderer->relays = relay.enabled;
 
 	rc = output_init(output);
 	if (rc != 0) {
@@ -312,6 +311,7 @@ int main(int argc, char **argv)
 	if (rc != 0) {
 		return EXIT_FAILURE;
 	}
+	upnp_renderer->relay_since = upnp_relay_since();
 
 	struct upnp_device *device;
 	if (listen_port != 0 &&

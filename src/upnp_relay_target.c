@@ -273,15 +273,20 @@ static char *child_text(IXML_Element *element, const char *tag) {
 }
 
 // The AVTransport service of a device: its control URL (absolute) and type.
-// Does the device say that it relays itself (UPNP_RELAY_ELEMENT)?
-static int relays(IXML_Element *device) {
+// Does the device say that it relays itself (UPNP_RELAY_ELEMENT)? Since
+// when (µs since the epoch), or 0.
+static gint64 relay_since(IXML_Element *device) {
 	IXML_NodeList *nodes = ixmlElement_getElementsByTagNameNS(
 		device, UPNP_RELAY_NAMESPACE, UPNP_RELAY_ELEMENT);
 	if (nodes == NULL) return 0;
 	IXML_Node *node = ixmlNodeList_item(nodes, 0);
 	IXML_Node *text = node ? ixmlNode_getFirstChild(node) : NULL;
 	const char *value = text ? ixmlNode_getNodeValue(text) : NULL;
-	const int result = value != NULL && strcmp(value, "1") == 0;
+	gint64 result = 0;
+	if (value != NULL) {
+		result = g_ascii_strtoll(value, NULL, 10);
+		if (result <= 0) result = 1;  // a relay, since an unknown time
+	}
 	ixmlNodeList_free(nodes);
 	return result;
 }
@@ -345,7 +350,7 @@ static void fetch_description(gpointer data, gpointer unused) {
 				struct upnp_target *t = target_new(
 					name ? name : id, id,
 					control_url, service_type);
-				t->base.relays = relays(device);
+				t->base.relay_since = relay_since(device);
 				upnp_relay_target_found(&t->base);
 			}
 			g_free(type);

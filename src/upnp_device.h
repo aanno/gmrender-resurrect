@@ -24,6 +24,7 @@
 #ifndef _UPNP_DEVICE_H
 #define _UPNP_DEVICE_H
 
+#include <glib.h>
 
 struct upnp_device_descriptor {
 	int (*init_function) (void);
@@ -42,13 +43,15 @@ struct upnp_device_descriptor {
 	const char *mime_filter;
 	struct icon **icons;
 	struct service **services;
-	// This renderer relays to others (--relay). Said in the description,
-	// so that two relays don't pass commands back and forth.
-	int relays;
+	// This renderer relays to others (--relay) since this time (µs since
+	// the epoch), or 0. Said in the description, so that of two relays
+	// one steps down (upnp_relay.h).
+	gint64 relay_since;
 };
 
 // The element that marks a relay in a device description, in a namespace
-// of its own: <gmr:relay xmlns:gmr="UPNP_RELAY_NAMESPACE">1</gmr:relay>.
+// of its own: <gmr:relay xmlns:gmr="UPNP_RELAY_NAMESPACE">SINCE</gmr:relay>,
+// SINCE being relay_since.
 // (With a prefix: libupnp's parser ignores a default namespace declared on
 // the element itself.)
 #define UPNP_RELAY_NAMESPACE "urn:schemas-gmrender-resurrect:relay-1-0"

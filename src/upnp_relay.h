@@ -27,10 +27,14 @@
  * point sends (SetAVTransportURI, SetNextAVTransportURI, Play, Stop, Pause,
  * Seek) on to the other renderers on the network, the followers, as a control
  * point would. Volume and mute are not passed on: each room keeps its own.
- * Followers are ordinary renderers. A renderer that relays itself
- * (it says so in its device description) is another master: it is left out
- * with an error in the log, since two masters following each other would
- * pass every command back and forth.
+ * Followers are ordinary renderers.
+ *
+ * Two relays: a relay says so in its device description, with the time it
+ * started. Of two relays, the one that started first stays the master, and
+ * the other stops relaying and plays along as a follower, as if it had no
+ * --relay (else they would pass every command back and forth). It relays
+ * again when the first one says goodbye. Both log an error: --relay
+ * belongs on one renderer only.
  *
  * Which renderers follow:
  *  - all renderers that are discovered (SSDP), except this one;
@@ -62,7 +66,9 @@
 struct relay_target {
 	const char *name;  // friendly name
 	const char *id;    // UDN, e.g. "uuid:..."
-	int relays;        // it relays itself: another master, never followed
+	// 0, or it relays itself: when it started (µs since the epoch). See
+	// "Two relays" above.
+	gint64 relay_since;
 
 	// The transport state (e.g. "PLAYING", "STOPPED") and the current
 	// URI ("" if none); both to be g_free()d by the caller.
@@ -116,8 +122,13 @@ int upnp_relay_discovery_start(void);
 int upnp_relay_target_found(struct relay_target *target);
 
 // A renderer said goodbye (UDN). Its follower, if any, ends; if it was
-// left out, it is looked at again when it comes back.
+// left out, it is looked at again when it comes back. If it is the relay
+// this one stepped down for, this one relays again.
 void upnp_relay_target_lost(const char *id);
+
+// For the device description: when this relay started (µs since the
+// epoch), or 0 without --relay.
+gint64 upnp_relay_since(void);
 
 // Is a target with this UDN followed already, or known not to follow?
 // (Saves reading its description again.)

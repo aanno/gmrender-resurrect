@@ -92,6 +92,10 @@ static GMutex mutex_;  // guards everything below
 static int enabled_ = 0;
 static struct relay_options options_;
 static char *own_id_ = NULL;
+// When this relay started (µs since the epoch), and the earlier relay it
+// steps down for, if any (see "Two relays" in upnp_relay.h).
+static gint64 own_since_ = 0;
+static char *stepped_down_for_ = NULL;
 static GList *followers_ = NULL;  // of struct follower *
 // UDNs that don't follow (this renderer, --relay-except, ...): not asked again.
 static GHashTable *ignored_ = NULL;
@@ -556,7 +560,9 @@ static struct follower *find(const char *id) {
 
 int upnp_relay_has_target(const char *id) {
 	g_mutex_lock(&mutex_);
-	const int found = find(id) != NULL
+	// While stepped down, nobody is asked: searches would read every
+	// description again. Discovery offers them again once it relays.
+	const int found = stepped_down_for_ != NULL || find(id) != NULL
 		|| (ignored_ && g_hash_table_contains(ignored_, id));
 	g_mutex_unlock(&mutex_);
 	return found;
@@ -569,26 +575,58 @@ static const char *why_not_follow(const struct relay_target *t) {
 	if (!enabled_) return "the relay is off";
 	if (own_id_ != NULL && strcmp(t->id, own_id_) == 0) return "";
 	if (find(t->id) != NULL) return "";
-	if (t->relays) return "it relays too";
+	if (stepped_down_for_ != NULL) return "";
 	if (any_matches(options_.except, t)) return "named in --relay-except";
 	if (options_.to != NULL && !any_matches(options_.to, t))
 		return "not named in --relay-to";
 	return NULL;
 }
 
+// Of two relays, the one that started first stays the master; the UDN
+// decides a tie. Is t the earlier one?
+static int started_before_me(const struct relay_target *t) {
+	if (t->relay_since != own_since_)
+		return t->relay_since < own_since_;
+	return own_id_ != NULL && strcmp(t->id, own_id_) < 0;
+}
+
+// Another relay started first: stop relaying, as if without --relay, until
+// it is gone. Called with mutex_ held.
+static void step_down_for(const struct relay_target *t) {
+	stepped_down_for_ = g_strdup(t->id);
+	for (GList *l = followers_; l != NULL; l = l->next) {
+		struct follower *f = l->data;
+		g_async_queue_push(f->queue, command_new(CMD_QUIT, NULL, NULL));
+	}
+	// Renderers left out so far are looked at again when it relays again.
+	g_hash_table_remove_all(ignored_);
+}
+
 int upnp_relay_target_found(struct relay_target *t) {
 	g_mutex_lock(&mutex_);
+	if (enabled_ && t->relay_since != 0 && stepped_down_for_ == NULL
+	    && (own_id_ == NULL || strcmp(t->id, own_id_) != 0)) {
+		if (started_before_me(t)) {
+			step_down_for(t);
+			g_mutex_unlock(&mutex_);
+			Log_error("relay", "%s (%s) relays too, and started "
+				  "first. This renderer stops relaying and "
+				  "plays along as a follower, until %s is "
+				  "gone. Use --relay on one renderer only.",
+				  t->name, t->id, t->name);
+			t->destroy(t);
+			return 0;
+		}
+		Log_error("relay", "%s (%s) relays too, but started later: "
+			  "it stops relaying, and follows this renderer. "
+			  "Use --relay on one renderer only.", t->name, t->id);
+	}
 	const char *why_not = why_not_follow(t);
 	if (why_not != NULL) {
-		if (enabled_ && find(t->id) == NULL)
+		if (enabled_ && find(t->id) == NULL && stepped_down_for_ == NULL)
 			g_hash_table_add(ignored_, g_strdup(t->id));
 		g_mutex_unlock(&mutex_);
-		if (t->relays && *why_not)
-			Log_error("relay", "%s (%s) relays too. Two masters "
-				  "would pass every command back and forth, "
-				  "so it is left out. Use --relay on one "
-				  "renderer only.", t->name, t->id);
-		else if (*why_not)
+		if (*why_not)
 			Log_info("relay", "Not relaying to %s (%s): %s",
 				 t->name, t->id, why_not);
 		t->destroy(t);
@@ -612,7 +650,23 @@ void upnp_relay_target_lost(const char *id) {
 		g_async_queue_push(f->queue, command_new(CMD_QUIT, NULL, NULL));
 	if (ignored_ != NULL)
 		g_hash_table_remove(ignored_, id);
+	const int resume = stepped_down_for_ != NULL
+		&& strcmp(stepped_down_for_, id) == 0;
+	if (resume) {
+		g_free(stepped_down_for_);
+		stepped_down_for_ = NULL;
+	}
 	g_mutex_unlock(&mutex_);
+	if (resume)
+		Log_info("relay", "The relay %s said goodbye: this renderer "
+			 "relays again", id);
+}
+
+gint64 upnp_relay_since(void) {
+	g_mutex_lock(&mutex_);
+	const gint64 since = enabled_ ? own_since_ : 0;
+	g_mutex_unlock(&mutex_);
+	return since;
 }
 
 /* Setup, and helpers for tests. */
@@ -634,6 +688,9 @@ int upnp_relay_init(const struct relay_options *options, const char *own_id) {
 	options_.to = g_strdupv(options->to);
 	options_.except = g_strdupv(options->except);
 	own_id_ = g_strdup(own_id);
+	own_since_ = g_get_real_time();
+	g_free(stepped_down_for_);
+	stepped_down_for_ = NULL;
 	if (again)
 		g_hash_table_remove_all(ignored_);
 	else
