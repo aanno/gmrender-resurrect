@@ -25,6 +25,10 @@ Seek. It doesn't pass on volume or mute.
   - A follower gets the master's item only if it is idle (`STOPPED`,
     `NO_MEDIA_PRESENT`), or still plays what the master sent it last.
   - A room that plays its own music keeps it, and leaves the group.
+  - "What the master sent it" means the same item, even under another address of the
+    media server: URLs that differ only in the host (dms's IPv4 and IPv6 address)
+    count as the same. Two control points may pick different addresses; BubbleUPnP
+    and YAACC did (host test 27, 2026-12-05).
 - **A late joiner joins right away.** A follower that is idle while the master plays
   (it came online, or its own music ended) gets the master's item, then Play, then a
   Seek to the master's position.
@@ -110,6 +114,10 @@ alternative below relies on that.
   (`GetTransportInfo`, `GetMediaInfo`). A check acts only while nothing is queued,
   because otherwise it would repeat what the queue is about to do.
   - Busy with something of its own → it leaves the group.
+  - Plays the master's item, but more than 2 s off the master's position → Seek to
+    the master's position (as in a late join, steps 3–4). That happens when another
+    control point sends it the same item (it starts from the beginning) or seeks it.
+    At most twice per item, so a renderer that can't seek isn't sent Seek every 5 s.
   - Idle while the master plays, and not stopped by its own control point → a late
     join.
   - Idle in the group while the master plays → its own control point stopped it,

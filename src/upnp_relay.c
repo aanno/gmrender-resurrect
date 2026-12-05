@@ -55,6 +55,10 @@
 // resolution of a second).
 #define SEEK_SETTLE_MS 1000
 #define SEEK_TOLERANCE_NS (2 * (gint64) 1000000000)
+// How often a follower in the group that is off the master's position is
+// sent the master's position again, per item. Bounded, so a renderer that
+// can't seek (a stream) isn't sent Seek every few seconds.
+#define MAX_REALIGNS 2
 
 enum command_type {
 	CMD_SET_URI,   // a: uri, b: meta
@@ -83,6 +87,8 @@ struct follower {
 	char *sent_uri;       // the URI it was sent last ...
 	char *sent_next_uri;  // ... and the next URI
 	int idle_checks;      // checks in a row it was idle while joined
+	int realigns;         // Seeks to the master's position since the
+			      // last item it was sent (at most MAX_REALIGNS)
 	int failures;
 };
 
@@ -226,10 +232,62 @@ static int is_idle(const char *state) {
 		|| strcmp(state, "NO_MEDIA_PRESENT") == 0;
 }
 
-// Does the follower play what it was sent last?
+// The parts of a URL that name the item, without the host: "http", the port
+// (80 if none) and the rest ("/res?path=..."). A media server often has
+// several addresses (IPv4, IPv6, a host name), and two control points may
+// pick different ones for the same item: BubbleUPnP took dms's IPv6 address,
+// YAACC its IPv4 address (host test 27, 2026-12-05).
+static int split_url(const char *url, const char **scheme_end,
+		     long *port, const char **rest) {
+	const char *sep = strstr(url, "://");
+	if (sep == NULL) return 0;
+	*scheme_end = sep;
+	const char *host = sep + 3;
+	const char *end = host + strcspn(host, "/?#");
+	*rest = end;
+	const char *colon;
+	if (*host == '[') {  // an IPv6 literal: [addr]:port
+		const char *bracket = memchr(host, ']', end - host);
+		if (bracket == NULL) return 0;
+		colon = bracket + 1 < end && bracket[1] == ':'
+			? bracket + 1 : NULL;
+	} else {
+		colon = memchr(host, ':', end - host);
+	}
+	if (colon != NULL) {
+		*port = strtol(colon + 1, NULL, 10);
+	} else if (sep - url == 5 && g_ascii_strncasecmp(url, "https", 5) == 0) {
+		*port = 443;
+	} else {
+		*port = 80;
+	}
+	return 1;
+}
+
+// Do two URLs name the same item? The same, or the same but for the host.
+// (Two servers on one LAN with the same port and the same path would count
+// as one; with media servers, that is far-fetched.)
+int upnp_relay_same_item(const char *a, const char *b) {
+	if (strcmp(a, b) == 0) return 1;
+	const char *a_scheme, *b_scheme, *a_rest, *b_rest;
+	long a_port, b_port;
+	if (!split_url(a, &a_scheme, &a_port, &a_rest)
+	    || !split_url(b, &b_scheme, &b_port, &b_rest))
+		return 0;
+	// Without a path, the host is all that names the item.
+	if (a_rest[0] == '\0' || strcmp(a_rest, "/") == 0) return 0;
+	return a_scheme - a == b_scheme - b
+		&& g_ascii_strncasecmp(a, b, a_scheme - a) == 0
+		&& a_port == b_port
+		&& strcmp(a_rest, b_rest) == 0;
+}
+
+// Does the follower play what it was sent last? Also when another control
+// point sent it the same item under another address of the server.
 static int plays_what_was_sent(const struct follower *f, const char *uri) {
-	return (f->sent_uri && strcmp(uri, f->sent_uri) == 0)
-		|| (f->sent_next_uri && strcmp(uri, f->sent_next_uri) == 0);
+	return (f->sent_uri && upnp_relay_same_item(uri, f->sent_uri))
+		|| (f->sent_next_uri
+		    && upnp_relay_same_item(uri, f->sent_next_uri));
 }
 
 // Count a call's result; returns it.
@@ -263,6 +321,7 @@ static void join(struct follower *f, const char *uri, const char *meta) {
 	f->joined = 1;
 	f->stopped_by_own = 0;
 	f->idle_checks = 0;
+	f->realigns = 0;
 	replace(&f->sent_uri, uri);
 	replace(&f->sent_next_uri, NULL);
 	counted(f, f->target->set_uri(f->target, uri, meta),
@@ -334,6 +393,48 @@ static int wait_until_playing(struct follower *f) {
 	return 0;
 }
 
+// "1.5": tenths of a second, without the locale's decimal comma.
+static void format_seconds(gint64 nanos, char *buf, size_t len) {
+	const gint64 tenths = nanos / 100000000;
+	snprintf(buf, len, "%" G_GINT64_FORMAT ".%d", tenths / 10,
+		 (int) (tenths % 10));
+}
+
+// How far the follower is off the master, if both report a position.
+static int distance(struct follower *f, gint64 *off) {
+	gint64 duration = 0, master = 0, own = 0;
+	if (output_get_position(&duration, &master) != 0 || master <= 0
+	    || get_position(f, &duration, &own) != 0)
+		return -1;
+	*off = own > master ? own - master : master - own;
+	return 0;
+}
+
+// Sends the follower the master's position; checks that the Seek took, and
+// sends it once more if not.
+static void seek_to_master(struct follower *f) {
+	f->realigns++;
+	for (int attempt = 1; attempt <= 2; attempt++) {
+		gint64 duration = 0, master = 0, off = 0;
+		if (output_get_position(&duration, &master) != 0 || master <= 0)
+			break;
+		char target[32];
+		format_time(master, target, sizeof(target));
+		Log_info("relay", "%s: to the master's position %s%s",
+			 f->target->name, target,
+			 attempt > 1 ? " (again)" : "");
+		if (counted(f, f->target->seek(f->target, "REL_TIME", target),
+			    "Seek") != 0)
+			break;
+		g_usleep(SEEK_SETTLE_MS * 1000);
+		if (distance(f, &off) != 0 || off <= SEEK_TOLERANCE_NS) break;
+		char secs[32];
+		format_seconds(off, secs, sizeof(secs));
+		Log_info("relay", "%s is %s s off the master",
+			 f->target->name, secs);
+	}
+}
+
 // A follower that is idle while the master plays joins right away: the
 // master's item, Play, and (unless Seek reaches it anyway) the master's
 // position once it plays.
@@ -361,36 +462,36 @@ static void join_late(struct follower *f) {
 
 	// A renderer says PLAYING as soon as it accepted Play, but a Seek
 	// before its pipeline really runs may be lost. So wait until it knows
-	// the track or its position moves, then seek; check that the Seek
-	// took, and send it once more if not.
+	// the track or its position moves, then seek.
 	if (!wait_until_playing(f)) goto out;
-	for (int attempt = 1; attempt <= 2; attempt++) {
-		gint64 duration = 0, master = 0, own = 0;
-		if (output_get_position(&duration, &master) != 0 || master <= 0)
-			break;
-		char target[32];
-		format_time(master, target, sizeof(target));
-		Log_info("relay", "%s: to the master's position %s%s",
-			 f->target->name, target,
-			 attempt > 1 ? " (again)" : "");
-		if (counted(f, f->target->seek(f->target, "REL_TIME", target),
-			    "Seek") != 0)
-			break;
-		g_usleep(SEEK_SETTLE_MS * 1000);
-		if (output_get_position(&duration, &master) != 0
-		    || get_position(f, &duration, &own) != 0)
-			break;
-		const gint64 off = own > master ? own - master : master - own;
-		if (off <= SEEK_TOLERANCE_NS) break;
-		Log_info("relay", "%s is %.1f s off the master",
-			 f->target->name, off / 1e9);
-	}
+	seek_to_master(f);
 out:
 	g_free(uri);
 	g_free(meta);
 	g_free(next_uri);
 	g_free(next_meta);
 	g_free(speed);
+}
+
+// A follower in the group that plays the master's item, but more than
+// SEEK_TOLERANCE_NS away from the master's position, is sent the master's
+// position again. That happens when another control point sends it the same
+// item (it starts from the beginning, host test 27), or seeks it, or when a
+// Seek got lost. At most MAX_REALIGNS times per item.
+static void realign_if_off(struct follower *f, const char *state,
+			   const char *current, const char *master_uri,
+			   int master_plays) {
+	gint64 off;
+	if (!master_plays || strcmp(state, "PLAYING") != 0
+	    || master_uri == NULL || !upnp_relay_same_item(current, master_uri)
+	    || output_controls_are_shared() || f->realigns >= MAX_REALIGNS
+	    || distance(f, &off) != 0 || off <= SEEK_TOLERANCE_NS)
+		return;
+	char secs[32];
+	format_seconds(off, secs, sizeof(secs));
+	Log_info("relay", "%s plays the master's item, but %s s off",
+		 f->target->name, secs);
+	seek_to_master(f);
 }
 
 // Nothing to send for a while: is the follower still with the group, or
@@ -404,20 +505,18 @@ static void check(struct follower *f) {
 	g_mutex_lock(&mutex_);
 	const int master_plays = master_.state == MASTER_PLAYING;
 	const int pending = g_async_queue_length(f->queue) > 0;
+	char *master_uri = g_strdup(master_.uri);
 	g_mutex_unlock(&mutex_);
-	if (pending) {
-		g_free(state);
-		g_free(current);
-		return;
-	}
+	if (pending) goto out;
 
 	if (f->joined) {
 		if (plays_what_was_sent(f, current)) {
 			// A gapless switch: the next URI is current now.
 			if (f->sent_next_uri
-			    && strcmp(current, f->sent_next_uri) == 0) {
+			    && upnp_relay_same_item(current, f->sent_next_uri)) {
 				replace(&f->sent_uri, f->sent_next_uri);
 				replace(&f->sent_next_uri, NULL);
+				f->realigns = 0;
 			}
 			// Idle while the master plays: stopped by its own
 			// control point. Twice in a row, because at the end
@@ -430,6 +529,8 @@ static void check(struct follower *f) {
 				}
 			} else {
 				f->idle_checks = 0;
+				realign_if_off(f, state, current, master_uri,
+					       master_plays);
 			}
 		} else if (!is_idle(state)) {
 			leave(f, "it plays something of its own");
@@ -445,6 +546,8 @@ static void check(struct follower *f) {
 	} else if (master_plays && !f->stopped_by_own) {
 		join_late(f);
 	}
+out:
+	g_free(master_uri);
 	g_free(state);
 	g_free(current);
 }

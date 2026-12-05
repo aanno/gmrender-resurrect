@@ -151,7 +151,9 @@ Which rooms play along:
 
  * A renderer that is idle (stopped, or with nothing to play) joins when the
    master gets an item. One that plays something of its own is left alone
-   until it is idle again.
+   until it is idle again. The master's item sent to a room by another
+   control point (even under another address of the server) isn't
+   something of its own: the room stays, at the master's position.
  * A renderer that becomes idle while the master plays (it was switched on,
    or its own music ended) joins right away, at the master's position.
  * Stop on the master stops every room. If you stop one room with its own

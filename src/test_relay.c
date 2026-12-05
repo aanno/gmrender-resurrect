@@ -560,6 +560,51 @@ static void test_same_start_the_udn_decides(void) {
 	upnp_relay_target_lost("uuid:a1");  // relay again, for later tests
 }
 
+// The same item under another address of the media server (BubbleUPnP took
+// dms's IPv6 address, YAACC its IPv4 address; host test 27).
+static void test_same_item_other_host(void) {
+	const char *v6 = "http://[fd0d:45dc::1b9f]:1338/res?path=01.flac";
+	const char *v4 = "http://192.168.10.139:1338/res?path=01.flac";
+	g_assert_true(upnp_relay_same_item(v6, v4));
+	g_assert_true(upnp_relay_same_item(v4, v4));
+	g_assert_true(upnp_relay_same_item("http://a/x", "HTTP://b:80/x"));
+	g_assert_true(upnp_relay_same_item("http://a", "http://a"));
+	g_assert_true(upnp_relay_same_item("https://a/x", "https://b:443/x"));
+	g_assert_false(upnp_relay_same_item(v4,
+		"http://192.168.10.139:1338/res?path=02.flac"));
+	g_assert_false(upnp_relay_same_item(v4,
+		"http://192.168.10.139:1339/res?path=01.flac"));
+	g_assert_false(upnp_relay_same_item("http://a/x", "https://a/x"));
+	g_assert_false(upnp_relay_same_item("http://a/x", "own"));
+	g_assert_false(upnp_relay_same_item("http://a", "http://b"));
+	g_assert_false(upnp_relay_same_item("http://a/", "http://b/"));
+	g_assert_false(upnp_relay_same_item("http://[::1/x", "http://[::1/x/"));
+}
+
+// Another control point sends a follower the master's item under another
+// address, and Play: it starts from the beginning. It stays in the group,
+// is sent the master's position, and still follows the master's Pause.
+static void test_same_item_from_another_control_point_stays(void) {
+	reset();
+	struct fake *f = fake_new("kitchen", "uuid:k1", "STOPPED", "");
+	upnp_relay_target_found(&f->base);
+	master_set_uri("http://[fd0d::1]:1338/res?path=01.flac");
+	master_play();
+	settle();
+	ASSERT_CALLS(f, "set_uri http://[fd0d::1]:1338/res?path=01.flac; "
+		     "play 1");
+
+	master_position_ = 75 * (gint64) 1000000000;
+	fake_set(f, "PLAYING", "http://192.168.1.2:1338/res?path=01.flac");
+	settle();
+	ASSERT_CALLS(f, "seek REL_TIME 0:01:15.000");
+
+	observer_->pause();
+	upnp_relay_flush();
+	ASSERT_CALLS(f, "pause");
+	lose(f);
+}
+
 int main(int argc, char **argv) {
 	g_test_init(&argc, &argv, NULL);
 	struct relay_options options = { TRUE, NULL, NULL };
@@ -590,6 +635,10 @@ int main(int argc, char **argv) {
 			test_next_uri_and_gapless_switch);
 	g_test_add_func("/relay/end-of-track-is-no-own-stop",
 			test_end_of_track_is_no_own_stop);
+	g_test_add_func("/relay/same-item-other-host",
+			test_same_item_other_host);
+	g_test_add_func("/relay/same-item-from-another-control-point-stays",
+			test_same_item_from_another_control_point_stays);
 	g_test_add_func("/relay/unreachable-follower-is-dropped",
 			test_unreachable_follower_is_dropped);
 	// Last: it changes the options.

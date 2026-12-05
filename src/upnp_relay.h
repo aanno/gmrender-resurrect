@@ -134,6 +134,10 @@ gint64 upnp_relay_since(void);
 // (Saves reading its description again.)
 int upnp_relay_has_target(const char *id);
 
+// Do two URLs name the same item: the same but for the host (a media server
+// with an IPv4 and an IPv6 address)? Exported for the tests.
+int upnp_relay_same_item(const char *a, const char *b);
+
 // For tests: how often followers are checked (default 5 s), and waiting
 // until every follower has handled what was sent to it so far.
 void upnp_relay_set_check_interval_ms(int ms);
