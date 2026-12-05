@@ -135,6 +135,57 @@ Without a stream volume on the sink (e.g. `pipewiresink` before its volume patch
 `snapsrc` applies the server's volume itself, and the control point's volume goes
 to the server.
 
+## With the relay
+
+The relay (`--relay`, branch `aanno/relay`, `README-relay.md`): one gmrender, the
+master, passes what its control point sends on to the other renderers, so that rooms
+play along. It is developed on its own branch, without Snapcast code; the test
+branch `aanno/fixes-and-relay` has both (see "Branches" below). The two work
+together:
+
+- Each follower gets the master's item URL and asks the media server itself. With
+  `--snapcast-sessions` on the follower, it gets the same session as the master, and
+  both play in sync through Snapcast.
+- While the master plays a session, Pause and Seek are commands to the session,
+  which reach every room in it already. The output says so
+  (`controls_are_shared()` in `output_gstreamer.c`, a hook of the relay's that
+  this branch has too), and the relay then forwards
+  neither Pause nor Seek, and sends a late joiner no Seek: a second one would be an
+  audible jump. Play, Stop and the items are still forwarded.
+- Without a session (the server offers none, or the master plays the file), the
+  relay forwards everything, as on upstream's gmrender.
+- **Limit:** `controls_are_shared()` speaks for the master only. A follower that
+  plays the file instead (no `--snapcast-sessions`, or not a gmrender) gets neither
+  Pause nor Seek while the master plays a session, and joins late at the start of
+  the track. So run every room with `--snapcast-sessions`. A fix would ask each
+  follower whether it plays the session too (not built).
+
+Tested on the host with sessions: gstreamer-snapcast-rs host test 28 (2026-12-05,
+passed).
+
+### Branches
+
+- **`aanno/fixes`** (this one): Snapcast sessions. **`aanno/relay`**: the relay, on
+  upstream's master, without Snapcast code (the upstream candidate). Fixes and
+  features go to one of these two.
+- **`aanno/fixes-and-relay`**: a test branch only. It is made again whenever one
+  side changes, by a squash merge of `aanno/relay` into `aanno/fixes`; nothing is
+  developed on it, and it is force-pushed.
+
+  ```sh
+  git switch -C aanno/fixes-and-relay aanno/fixes
+  git merge --squash aanno/relay
+  git commit -m "Test merge: the relay (aanno/relay, squashed) on the Snapcast PoC"
+  ```
+
+  The conflicts are additions side by side: in `src/Makefile.am`, `src/main.c` and
+  `src/upnp_transport.c` keep both sides; in `src/output.h` and
+  `src/output_module.h` take this branch's version (`git checkout --ours`), which
+  has the relay's hook already.
+- The integration lives on `aanno/fixes`: the hook `controls_are_shared()` (the same
+  commit as on `aanno/relay`), its implementation in `output_gstreamer.c`, and this
+  section.
+
 ## Code
 
 | File | Lines added | What |
@@ -220,8 +271,9 @@ Snapcast as one extension behind a clear interface. What has to be done:
    2. the extension interface with the negotiation (off by default, no Snapcast
       words in the core);
    3. the Snapcast extension, only if upstream wants it. Otherwise it stays here;
-   4. separately: the relay (`--relay-to`, `docs/dlna.md`, not built yet), the
-      first PR candidate because it is useful for classic DLNA too.
+   4. separately: the relay (`--relay`, branch `aanno/relay`, `README-relay.md`),
+      the first PR candidate because it is useful for classic DLNA too. Its hook
+      `controls_are_shared()` is the only part the Snapcast extension implements.
 5. **Drop the PoC-only parts:** `--gstout-pipewire-titles` and its metadata hooks
    (`set_uri_meta`), once PipeWire's tags patch is in a release.
 6. **Where users get `snapsrc`:** upstream will ask. Today only `make install` or
@@ -264,6 +316,7 @@ With `--logfile stdout`, the Snapcast lines have the category `snapcast`:
 
 ## Status
 
-Proof of concept, on the branch `aanno/fixes`. Tested on a Fedora host with
+Proof of concept, on the branch `aanno/fixes`; with the relay on the test branch
+`aanno/fixes-and-relay` ("Branches" above). Tested on a Fedora host with
 BubbleUPnP and two rooms (gstreamer-snapcast-rs: DLNA tests 10–13, host tests
 15–23; 24 and 25 are open).

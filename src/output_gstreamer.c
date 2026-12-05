@@ -193,6 +193,18 @@ static int playing_session(void) {
 	return is_session_uri(player_uri_);
 }
 
+// The same as playing_session(), for other threads (the relay's followers ask
+// controls_are_shared() from theirs): player_uri_ is replaced under them.
+// Set with player_uri_ in set_player_uri(); a moved session stays a session.
+static gint playing_session_atomic_ = 0;
+
+// Pause and Seek in a session are commands to the session, which every room
+// playing it follows (see above). So the relay (upnp_relay.h) must not pass
+// them on as well: the followers would pause or seek twice.
+static int output_gstreamer_controls_are_shared(void) {
+	return g_atomic_int_get(&playing_session_atomic_);
+}
+
 static void session_reset(void) {
 	session_.playback[0] = '\0';
 	session_.position_s = -1;
@@ -578,6 +590,7 @@ static void setup_session_volume(void) {
 static void set_player_uri(const char *uri) {
 	free(player_uri_);
 	player_uri_ = uri ? strdup(uri) : NULL;
+	g_atomic_int_set(&playing_session_atomic_, is_session_uri(player_uri_));
 	session_reset();
 	g_atomic_int_set(&session_sync_, 0);  // until source-setup says so
 	adopt_pending_ = 0;
@@ -1449,6 +1462,7 @@ struct output_module gstreamer_output = {
 	.set_uri_meta      = output_gstreamer_set_uri_meta,
 	.set_volume_callback = output_gstreamer_set_volume_callback,
 	.set_uri_callback = output_gstreamer_set_uri_callback,
+	.controls_are_shared = output_gstreamer_controls_are_shared,
 	.set_next_uri_meta = output_gstreamer_set_next_uri_meta,
 	.set_next_uri= output_gstreamer_set_next_uri,
 	.play        = output_gstreamer_play,
