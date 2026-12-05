@@ -37,4 +37,27 @@ void upnp_transport_init(struct upnp_device *);
 void upnp_transport_register_variable_listener(variable_change_listener_t cb,
 						       void *userdata);
 
+// An observer learns which AVTransport actions a control point sent to this
+// renderer, e.g. to pass them on to other renderers (see upnp_relay.h). The
+// transport itself knows nothing about what an observer does with them.
+//
+// Each callback is optional (NULL: not interested). It is called after the
+// action was carried out here, and only if it succeeded; the arguments are the
+// action's own (meta may be ""). Callbacks run while the transport service is
+// locked, in a libupnp thread: they must return quickly (hand the work to a
+// thread of their own) and must not call into the transport.
+struct transport_observer {
+	const char *name;  // for the log
+	void (*set_uri)(const char *uri, const char *meta);
+	void (*set_next_uri)(const char *uri, const char *meta);
+	void (*play)(const char *speed);
+	void (*stop)(void);
+	void (*pause)(void);
+	void (*seek)(const char *unit, const char *target);
+};
+
+// Add an observer (kept, not copied). Call before upnp_transport_init().
+// Returns 0, or -1 if there are too many.
+int upnp_transport_add_observer(const struct transport_observer *observer);
+
 #endif /* _UPNP_TRANSPORT_H */

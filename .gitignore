@@ -15,3 +15,6 @@ src/.deps
 src/git-version.h
 src/gmediarender
 stamp-h1
+src/test_relay
+src/*.log
+src/*.trs

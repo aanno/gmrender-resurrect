@@ -131,6 +131,46 @@ Note, as always with the volume level in this renderer, this does not
 influence the hardware level (e.g. Alsa), but only the internal attenuation.
 So it is advised to always set the hardware output to 100% by system means.
 
+### --relay, --relay-to and --relay-except
+The same music in several rooms: with `--relay`, this renderer (the master)
+passes on what your control point sends it to the other renderers on the
+network (the followers), as a control point would. That's the item
+(SetAVTransportURI, SetNextAVTransportURI), Play, Stop, Pause and Seek. The
+volume is not passed on: each room keeps its own. The followers can be any
+UPnP renderers; they don't need gmrender.
+
+    gmediarender -f "Living room" --relay
+    gmediarender -f "Living room" --relay --relay-to "Kitchen" --relay-to "Bath"
+    gmediarender -f "Living room" --relay --relay-except "TV"
+
+`--relay` alone relays to all renderers it finds. `--relay-to` (repeatable)
+names the only renderers to relay to, `--relay-except` (repeatable) those
+never to relay to; a name is a friendly name or a UDN (`uuid:...`).
+
+Which rooms play along:
+
+ * A renderer that is idle (stopped, or with nothing to play) joins when the
+   master gets an item. One that plays something of its own is left alone
+   until it is idle again. The master's item sent to a room by another
+   control point (even under another address of the server) isn't
+   something of its own: the room stays, at the master's position.
+ * A renderer that becomes idle while the master plays (it was switched on,
+   or its own music ended) joins right away, at the master's position.
+ * Stop on the master stops every room. If you stop one room with its own
+   control point, it stays stopped until the master gets its next item.
+ * A renderer that doesn't answer is dropped, and found again when it is
+   back.
+
+Only one renderer should have `--relay`. If two do, the one that started
+first stays the master. The other stops relaying and plays along as a
+follower, as if it had no `--relay`, until the first one is gone. Both say
+so in their logs.
+
+Every renderer fetches the media itself and plays it with its own clock, so
+the rooms are not in exact sync: often within a few tens of milliseconds,
+but up to about a second, depending on the renderers and the network. Good
+enough for different rooms, not for loudspeakers in the same one.
+
 ### Running as daemon
 
 If you want to run gmediarender as daemon, the follwing two options are for

@@ -61,6 +61,7 @@
 #include "upnp_device.h"
 #include "upnp_renderer.h"
 #include "upnp_transport.h"
+#include "upnp_relay.h"
 #include "upnp_connmgr.h"
 
 static gboolean show_version = FALSE;
@@ -86,6 +87,7 @@ static const gchar *pid_file = NULL;
 static const gchar *log_file = NULL;
 static const gchar *mime_filter = NULL;
 static gboolean snapcast_sessions = FALSE;
+static struct relay_options relay = { FALSE, NULL, NULL };
 
 /* Generic GMediaRender options */
 static GOptionEntry option_entries[] = {
@@ -115,6 +117,17 @@ static GOptionEntry option_entries[] = {
 	  "Play a Snapcast session instead of the media when the media server "
 		"offers one (asked with 'Accept: audio/x-snapcast-tcp'; needs "
 		"GStreamer's snapsrc). PoC.", NULL },
+	{ "relay", 0, 0, G_OPTION_ARG_NONE, &relay.enabled,
+	  "Pass what control points send to this renderer (the item, Play, "
+	  "Stop, Pause, Seek; not the volume) on to all other renderers on "
+	  "the network, so that they play along. Renderers busy with their "
+	  "own music are left alone.", NULL },
+	{ "relay-to", 0, 0, G_OPTION_ARG_STRING_ARRAY, &relay.to,
+	  "With --relay: only to this renderer (friendly name or UDN); "
+	  "repeatable.", "NAME" },
+	{ "relay-except", 0, 0, G_OPTION_ARG_STRING_ARRAY, &relay.except,
+	  "With --relay: never to this renderer (friendly name or UDN); "
+	  "repeatable.", "NAME" },
 	{ "logfile", 0, 0, G_OPTION_ARG_STRING, &log_file,
 	  "Debug log filename. Use 'stdout' or 'stderr' to log to console.", NULL },
 	{ "list-outputs", 0, 0, G_OPTION_ARG_NONE, &show_outputs,
@@ -301,6 +314,14 @@ int main(int argc, char **argv)
 	// After output_init(): checks the GStreamer registry for snapsrc.
 	snapcast_session_enable(snapcast_sessions);
 
+	char *own_udn = g_strdup_printf("uuid:%s", uuid);
+	rc = upnp_relay_init(&relay, own_udn);
+	g_free(own_udn);
+	if (rc != 0) {
+		return EXIT_FAILURE;
+	}
+	upnp_renderer->relay_since = upnp_relay_since();
+
 	struct upnp_device *device;
 	if (listen_port != 0 &&
 	    (listen_port < 49152 || listen_port > 65535)) {
@@ -329,6 +350,10 @@ int main(int argc, char **argv)
 		assert(buf != NULL);
 		fputs(buf, stdout);
 		exit(EXIT_SUCCESS);
+	}
+
+	if (relay.enabled && upnp_relay_start() != 0) {
+		return EXIT_FAILURE;
 	}
 
 	if (Log_info_enabled()) {
