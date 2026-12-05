@@ -396,6 +396,11 @@ safety hurts most.
   inference at all. That is the "group set at run time" from `docs/dlna.md`, which no
   other option gives.
 
+  **Not pursued (the user, 2026-12-05):** it would help only with Snapcast sessions,
+  and the relay is meant for all renderers. The standalone relay is being built as a
+  proof of concept in Rust in gstreamer-snapcast-rs (`docs/dlna-relay.md` there), on
+  `rupnp` (forked where its subscriptions need fixes, which go upstream).
+
 **Go** suits a standalone tool for everyone (one binary, any platform), and dms
 shows we can maintain Go. But it adds the relay to a code base that has nothing to do
 with relaying, and the daemon path isn't open.
