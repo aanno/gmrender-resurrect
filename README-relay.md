@@ -7,7 +7,7 @@ the relay fits the Snapcast DLNA proof of concept, are in `docs/dlna.md` of
 gstreamer-snapcast-rs, "Alternative: a relay in gmrender".
 
 Status (2026-12-04): built on upstream master, without any Snapcast code, as a
-candidate for upstream. 16 unit tests pass, and it was tested end to end with two
+candidate for upstream. 24 unit tests pass, and it was tested end to end with two
 gmrenders in a devcontainer. The host test with BubbleUPnP (gstreamer-snapcast-rs
 `docs/testing-host.md`, test 26) and the merge into `aanno/fixes` are next.
 
@@ -34,6 +34,14 @@ Seek. It doesn't pass on volume or mute.
   Seek to the master's position.
 - **Stop on the master stops every room.** A room stopped by its own control point
   stays stopped until the master's next item.
+- **A restarted master takes its rooms back.** The relay marks every item it sends
+  (a `<desc>` element with its UDN in the DIDL-Lite metadata). A restarted master
+  has forgotten what it sent, but a room that still plays a marked item is its own:
+  it follows the master's next item, or right away if the master plays already.
+  Without the mark, the master would take the room for busy and leave it alone, so
+  the rooms would play different tracks (host test 28, 2026-12-05). As a fallback,
+  for renderers that don't keep the metadata, a room that plays the master's
+  current item counts as in the group too.
 - **Two masters:** the one that started first stays the master. The other stops
   relaying and plays along as a follower, as if it had no `--relay`, and relays
   again once the first one says goodbye. Both log an error. (Until 2026-12-04 they
@@ -114,6 +122,9 @@ alternative below relies on that.
   (`GetTransportInfo`, `GetMediaInfo`). A check acts only while nothing is queued,
   because otherwise it would repeat what the queue is about to do.
   - Busy with something of its own → it leaves the group.
+  - Not in the group, but playing the master's item → in the group again, without
+    a command (a restarted master; then a realignment, if it is off).
+  - Not in the group, but playing an item marked by this relay → a late join.
   - Plays the master's item, but more than 2 s off the master's position → Seek to
     the master's position (as in a late join, steps 3–4). That happens when another
     control point sends it the same item (it starts from the beginning) or seeks it.
@@ -133,6 +144,15 @@ alternative below relies on that.
      more. A renderer that still reports the last track's duration looks as if it
      plays already, so the first Seek can get lost; the retry fixed that in the
      tests.
+- **The mark:** `<desc id="relay" nameSpace="urn:gmrender-resurrect:relay">UDN</desc>`,
+  added before the item's `</item>` in what SetAVTransportURI and
+  SetNextAVTransportURI send. DIDL-Lite allows `desc` for data of other namespaces;
+  control points ignore it. Renderers hand the metadata back as `CurrentURIMetaData`
+  (GetMediaInfo, which the checks read anyway). gmrender keeps unknown elements also
+  when it puts a stream's title into the metadata. Metadata without an item (a
+  control point that sends none) can't be marked; the fallback covers it. The check
+  is lenient (the namespace and the UDN anywhere in the text), because a renderer may
+  write the XML back differently.
 - **Failures:** after 3 failed calls in a row a follower is dropped. Discovery finds it
   again later.
 - **Two relays:** a relay that finds another one compares their start times from

@@ -51,6 +51,13 @@
  * was stopped by its own control point while in the group waits for the
  * master's next item, so that its Stop sticks.
  *
+ * Restarts: the relay marks the items it sends (a <desc> element with this
+ * renderer's UDN in the DIDL-Lite metadata). A restarted master has forgotten
+ * what it sent, but a follower still playing a marked item is recognized as
+ * its own and follows the master's next item, or right away if the master
+ * plays. As a fallback (a follower that doesn't keep the metadata), a
+ * follower that plays the master's current item counts as in the group too.
+ *
  * The relay's logic (upnp_relay.c) talks to followers only through
  * struct relay_target. The UPnP implementation (upnp_relay_target.c)
  * discovers renderers and drives them by SOAP; tests use a fake one.
@@ -70,9 +77,11 @@ struct relay_target {
 	// "Two relays" above.
 	gint64 relay_since;
 
-	// The transport state (e.g. "PLAYING", "STOPPED") and the current
-	// URI ("" if none); both to be g_free()d by the caller.
-	int (*get_state)(struct relay_target *t, char **state, char **uri);
+	// The transport state (e.g. "PLAYING", "STOPPED"), the current URI
+	// ("" if none) and its metadata (DIDL-Lite, "" if none); all to be
+	// g_free()d by the caller.
+	int (*get_state)(struct relay_target *t, char **state, char **uri,
+			 char **meta);
 	// The current track's duration and position in nanoseconds, 0 if
 	// unknown. A renderer that has just been told to play may report
 	// PLAYING before it really plays; this shows when it does.
@@ -137,6 +146,13 @@ int upnp_relay_has_target(const char *id);
 // Do two URLs name the same item: the same but for the host (a media server
 // with an IPv4 and an IPv6 address)? Exported for the tests.
 int upnp_relay_same_item(const char *a, const char *b);
+
+// The relay's mark (see "Restarts" above): the metadata with a <desc> element
+// naming the relay 'id' added to its item (g_free()). Metadata without an
+// item, e.g. "", stays as it is. Exported for the tests.
+char *upnp_relay_mark(const char *meta, const char *id);
+// Does the metadata carry the mark of the relay 'id'?
+int upnp_relay_marked_by(const char *meta, const char *id);
 
 // For tests: how often followers are checked (default 5 s), and waiting
 // until every follower has handled what was sent to it so far.

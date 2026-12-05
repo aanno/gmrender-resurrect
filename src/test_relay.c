@@ -79,6 +79,8 @@ struct fake {
 	GMutex mutex;
 	char *state;
 	char *uri;
+	char *meta;      // the current URI's metadata, as it was sent
+	char *sent_meta; // the metadata of the last set_uri or set_next
 	GString *calls;  // "set_uri A; play 1; ..."
 	int fail;        // answer every call with an error
 	gint64 position;
@@ -98,15 +100,37 @@ static void fake_call(struct fake *f, const char *format, ...) {
 static void fake_set(struct fake *f, const char *state, const char *uri) {
 	g_mutex_lock(&f->mutex);
 	if (state) { g_free(f->state); f->state = g_strdup(state); }
-	if (uri) { g_free(f->uri); f->uri = g_strdup(uri); }
+	if (uri) {
+		// Its own control point: its own item, with its own metadata.
+		g_free(f->uri); f->uri = g_strdup(uri);
+		g_free(f->meta); f->meta = g_strdup("");
+	}
 	g_mutex_unlock(&f->mutex);
 }
 
-static int fake_get_state(struct relay_target *t, char **state, char **uri) {
+// It plays 'uri' with this metadata (e.g. sent by an earlier relay).
+static void fake_play_meta(struct fake *f, const char *uri, const char *meta) {
+	g_mutex_lock(&f->mutex);
+	g_free(f->state); f->state = g_strdup("PLAYING");
+	g_free(f->uri); f->uri = g_strdup(uri);
+	g_free(f->meta); f->meta = g_strdup(meta);
+	g_mutex_unlock(&f->mutex);
+}
+
+static char *sent_meta(struct fake *f) {
+	g_mutex_lock(&f->mutex);
+	char *result = g_strdup(f->sent_meta);
+	g_mutex_unlock(&f->mutex);
+	return result;
+}
+
+static int fake_get_state(struct relay_target *t, char **state, char **uri,
+			  char **meta) {
 	struct fake *f = t->impl;
 	g_mutex_lock(&f->mutex);
 	*state = g_strdup(f->state);
 	*uri = g_strdup(f->uri);
+	*meta = g_strdup(f->meta ? f->meta : "");
 	const int fail = f->fail;
 	g_mutex_unlock(&f->mutex);
 	return fail ? -1 : 0;
@@ -139,9 +163,10 @@ static int fake_get_position(struct relay_target *t, gint64 *duration,
 
 static int fake_set_uri(struct relay_target *t, const char *uri,
 			const char *meta) {
-	(void) meta;
 	FAKE_ACTION(fake_call(f, "set_uri %s", uri);
 		    g_free(f->uri); f->uri = g_strdup(uri);
+		    g_free(f->meta); f->meta = g_strdup(meta);
+		    g_free(f->sent_meta); f->sent_meta = g_strdup(meta);
 		    if (strcmp(f->state, "NO_MEDIA_PRESENT") == 0) {
 			    g_free(f->state); f->state = g_strdup("STOPPED");
 		    });
@@ -149,8 +174,8 @@ static int fake_set_uri(struct relay_target *t, const char *uri,
 
 static int fake_set_next_uri(struct relay_target *t, const char *uri,
 			     const char *meta) {
-	(void) meta;
-	FAKE_ACTION(fake_call(f, "set_next %s", uri));
+	FAKE_ACTION(fake_call(f, "set_next %s", uri);
+		    g_free(f->sent_meta); f->sent_meta = g_strdup(meta));
 }
 
 static int fake_play(struct relay_target *t, const char *speed) {
@@ -251,6 +276,9 @@ static void master_state(const char *state) {
 }
 static void master_stop(void) { master_state("STOPPED"); observer_->stop(); }
 static void master_set_uri(const char *uri) { observer_->set_uri(uri, ""); }
+static void master_set_uri_meta(const char *uri, const char *meta) {
+	observer_->set_uri(uri, meta);
+}
 static void master_play(void) { master_state("PLAYING"); observer_->play("1"); }
 
 static void reset(void) {
@@ -605,6 +633,114 @@ static void test_same_item_from_another_control_point_stays(void) {
 	lose(f);
 }
 
+/* Restarts: the mark, and a restarted master taking its followers back. */
+
+#define DIDL "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\">" \
+	"<item id=\"1\"><dc:title>T</dc:title></item></DIDL-Lite>"
+
+static void test_mark(void) {
+	char *marked = upnp_relay_mark(DIDL, "uuid:master");
+	g_assert_cmpstr(marked, ==,
+		"<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\">"
+		"<item id=\"1\"><dc:title>T</dc:title>"
+		"<desc id=\"relay\" nameSpace=\"urn:gmrender-resurrect:relay\">"
+		"uuid:master</desc></item></DIDL-Lite>");
+	g_assert_true(upnp_relay_marked_by(marked, "uuid:master"));
+	g_assert_false(upnp_relay_marked_by(marked, "uuid:other"));
+	g_assert_false(upnp_relay_marked_by(DIDL, "uuid:master"));
+	// Marked once only.
+	char *again = upnp_relay_mark(marked, "uuid:master");
+	g_assert_cmpstr(again, ==, marked);
+	// Nothing to mark without an item.
+	char *empty = upnp_relay_mark("", "uuid:master");
+	g_assert_cmpstr(empty, ==, "");
+	g_assert_false(upnp_relay_marked_by("", "uuid:master"));
+	g_free(marked);
+	g_free(again);
+	g_free(empty);
+}
+
+static void test_followers_get_marked_items(void) {
+	reset();
+	struct fake *f = fake_new("kitchen", "uuid:k1", "STOPPED", "");
+	upnp_relay_target_found(&f->base);
+	master_set_uri_meta("http://a", DIDL);
+	master_play();
+	upnp_relay_flush();
+	ASSERT_CALLS(f, "set_uri http://a; play 1");
+	char *meta = sent_meta(f);
+	g_assert_true(upnp_relay_marked_by(meta, "uuid:master"));
+	g_free(meta);
+	lose(f);
+}
+
+static void test_restarted_master_takes_back_its_follower(void) {
+	reset();
+	// What this relay sent before its restart: still playing.
+	char *old = upnp_relay_mark(DIDL, "uuid:master");
+	struct fake *f = fake_new("kitchen", "uuid:k1", "STOPPED", "");
+	fake_play_meta(f, "http://old", old);
+	upnp_relay_target_found(&f->base);
+	settle();
+	ASSERT_CALLS(f, "");  // the master plays nothing yet
+
+	// The master's control point gives it another item.
+	master_set_uri_meta("http://new", DIDL);
+	master_play();
+	upnp_relay_flush();
+	ASSERT_CALLS(f, "set_uri http://new; play 1");
+	observer_->pause();
+	upnp_relay_flush();
+	ASSERT_CALLS(f, "pause");
+	g_free(old);
+	lose(f);
+}
+
+static void test_restarted_master_takes_it_back_while_playing(void) {
+	reset();
+	master_set_uri_meta("http://new", DIDL);
+	master_play();
+	char *old = upnp_relay_mark(DIDL, "uuid:master");
+	struct fake *f = fake_new("kitchen", "uuid:k1", "STOPPED", "");
+	fake_play_meta(f, "http://old", old);
+	upnp_relay_target_found(&f->base);
+	settle();
+	ASSERT_CALLS(f, "set_uri http://new; play 1");
+	g_free(old);
+	lose(f);
+}
+
+static void test_another_relays_music_is_left_alone(void) {
+	reset();
+	char *other = upnp_relay_mark(DIDL, "uuid:another-relay");
+	struct fake *f = fake_new("kitchen", "uuid:k1", "STOPPED", "");
+	fake_play_meta(f, "http://old", other);
+	upnp_relay_target_found(&f->base);
+	master_set_uri_meta("http://new", DIDL);
+	master_play();
+	settle();
+	ASSERT_CALLS(f, "");
+	g_free(other);
+	lose(f);
+}
+
+static void test_restarted_master_adopts_its_item_unmarked(void) {
+	reset();
+	master_set_uri("http://192.168.10.139:1338/res?path=07.flac");
+	master_play();
+	// The same item, but unmarked (a renderer that drops metadata), and
+	// at the server's IPv6 address.
+	struct fake *f = fake_new("kitchen", "uuid:k1", "STOPPED", "");
+	fake_play_meta(f, "http://[fd0d::1]:1338/res?path=07.flac", "");
+	upnp_relay_target_found(&f->base);
+	settle();
+	ASSERT_CALLS(f, "");  // in the group, nothing to send
+	observer_->pause();
+	upnp_relay_flush();
+	ASSERT_CALLS(f, "pause");
+	lose(f);
+}
+
 int main(int argc, char **argv) {
 	g_test_init(&argc, &argv, NULL);
 	struct relay_options options = { TRUE, NULL, NULL };
@@ -615,6 +751,17 @@ int main(int argc, char **argv) {
 	g_assert_nonnull(state_listener_);
 
 	g_test_add_func("/relay/idle-follower-joins", test_idle_follower_joins);
+	g_test_add_func("/relay/mark", test_mark);
+	g_test_add_func("/relay/followers-get-marked-items",
+			test_followers_get_marked_items);
+	g_test_add_func("/relay/restarted-master-takes-back-its-follower",
+			test_restarted_master_takes_back_its_follower);
+	g_test_add_func("/relay/restarted-master-takes-it-back-while-playing",
+			test_restarted_master_takes_it_back_while_playing);
+	g_test_add_func("/relay/another-relays-music-is-left-alone",
+			test_another_relays_music_is_left_alone);
+	g_test_add_func("/relay/restarted-master-adopts-its-item-unmarked",
+			test_restarted_master_adopts_its_item_unmarked);
 	g_test_add_func("/relay/busy-follower-is-left-alone",
 			test_busy_follower_is_left_alone);
 	g_test_add_func("/relay/follower-with-its-own-track-leaves",

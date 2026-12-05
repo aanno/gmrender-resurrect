@@ -130,7 +130,7 @@ static int simple_action(struct relay_target *base, const char *action) {
 }
 
 static int target_get_state(struct relay_target *base,
-			    char **state, char **uri) {
+			    char **state, char **uri, char **meta) {
 	struct upnp_target *t = base->impl;
 	IXML_Document *answer = NULL;
 	if (send_action(t, "GetTransportInfo",
@@ -143,8 +143,10 @@ static int target_get_state(struct relay_target *base,
 			new_action(t, "GetMediaInfo"), &answer) != 0)
 		return -1;
 	*uri = element_text(answer, "CurrentURI");
+	*meta = element_text(answer, "CurrentURIMetaData");
 	ixmlDocument_free(answer);
 	if (*uri == NULL) *uri = g_strdup("");
+	if (*meta == NULL) *meta = g_strdup("");
 	return *state != NULL ? 0 : -1;
 }
 

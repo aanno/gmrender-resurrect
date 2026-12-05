@@ -290,6 +290,36 @@ static int plays_what_was_sent(const struct follower *f, const char *uri) {
 		    && upnp_relay_same_item(uri, f->sent_next_uri));
 }
 
+/* The mark (see "Restarts" in upnp_relay.h). DIDL-Lite allows <desc> in an
+ * item for data of other namespaces; renderers keep the metadata they were
+ * sent and hand it back as CurrentURIMetaData (GetMediaInfo). gmrender keeps
+ * unknown elements also when it puts a stream's title into the metadata. */
+
+#define MARK_NAMESPACE "urn:gmrender-resurrect:relay"
+
+char *upnp_relay_mark(const char *meta, const char *id) {
+	const char *end = meta ? g_strrstr(meta, "</item>") : NULL;
+	if (end == NULL || id == NULL || upnp_relay_marked_by(meta, id))
+		return g_strdup(meta ? meta : "");
+	return g_strdup_printf("%.*s<desc id=\"relay\" nameSpace=\""
+			       MARK_NAMESPACE "\">%s</desc>%s",
+			       (int) (end - meta), meta, id, end);
+}
+
+// Lenient, because a renderer may write the XML back differently (other
+// quotes, a prefix): the namespace and the UDN are enough.
+int upnp_relay_marked_by(const char *meta, const char *id) {
+	return meta != NULL && id != NULL && *id != '\0'
+		&& strstr(meta, MARK_NAMESPACE) != NULL
+		&& strstr(meta, id) != NULL;
+}
+
+// Does the follower play an item this relay sent it, maybe before this
+// relay was restarted?
+static int plays_ours(const char *meta) {
+	return upnp_relay_marked_by(meta, own_id_);
+}
+
 // Count a call's result; returns it.
 static int counted(struct follower *f, int rc, const char *what) {
 	if (rc == 0) {
@@ -302,17 +332,40 @@ static int counted(struct follower *f, int rc, const char *what) {
 	return rc;
 }
 
-static int get_state(struct follower *f, char **state, char **uri) {
+// The follower's state, its current URI and that URI's metadata. 'meta' may
+// be NULL if not needed.
+static int get_state(struct follower *f, char **state, char **uri,
+		     char **meta) {
+	char *m = NULL;
 	*state = NULL;
 	*uri = NULL;
-	int rc = f->target->get_state(f->target, state, uri);
+	int rc = f->target->get_state(f->target, state, uri, &m);
 	if (rc == 0 && (*state == NULL || *uri == NULL)) rc = -1;
 	if (rc != 0) {
 		g_free(*state);
 		g_free(*uri);
-		*state = *uri = NULL;
+		g_free(m);
+		*state = *uri = m = NULL;
+	} else if (m == NULL) {
+		m = g_strdup("");
 	}
+	if (meta != NULL)
+		*meta = m;
+	else
+		g_free(m);
 	return counted(f, rc, "GetTransportInfo/GetMediaInfo");
+}
+
+// Sends the master's item, marked as this relay's.
+static int send_uri(struct follower *f, int next, const char *uri,
+		    const char *meta) {
+	char *marked = upnp_relay_mark(meta, own_id_);
+	struct relay_target *t = f->target;
+	const int rc = next ? t->set_next_uri(t, uri, marked)
+		: t->set_uri(t, uri, marked);
+	g_free(marked);
+	return counted(f, rc, next ? "SetNextAVTransportURI"
+		       : "SetAVTransportURI");
 }
 
 static void join(struct follower *f, const char *uri, const char *meta) {
@@ -324,8 +377,7 @@ static void join(struct follower *f, const char *uri, const char *meta) {
 	f->realigns = 0;
 	replace(&f->sent_uri, uri);
 	replace(&f->sent_next_uri, NULL);
-	counted(f, f->target->set_uri(f->target, uri, meta),
-		"SetAVTransportURI");
+	send_uri(f, 0, uri, meta);
 }
 
 static void leave(struct follower *f, const char *why) {
@@ -338,10 +390,18 @@ static void leave(struct follower *f, const char *why) {
 // The master's item, for a follower that should play it now.
 static void handle_set_uri(struct follower *f, const char *uri,
 			   const char *meta) {
-	char *state, *current;
-	if (get_state(f, &state, &current) != 0) return;
+	char *state, *current, *current_meta;
+	if (get_state(f, &state, &current, &current_meta) != 0) return;
 	if (is_idle(state)
 	    || (f->joined && plays_what_was_sent(f, current))) {
+		join(f, uri, meta);
+	} else if (plays_ours(current_meta)
+		   || upnp_relay_same_item(current, uri)) {
+		// Not joined as far as this relay knows (it was restarted),
+		// but it plays this relay's music: it is in the group.
+		Log_info("relay", "%s plays %s: it stays in the group",
+			 f->target->name, plays_ours(current_meta)
+			 ? "what this relay sent it" : "this item already");
 		join(f, uri, meta);
 	} else {
 		leave(f, "it plays something of its own");
@@ -351,6 +411,7 @@ static void handle_set_uri(struct follower *f, const char *uri,
 	}
 	g_free(state);
 	g_free(current);
+	g_free(current_meta);
 }
 
 // "H:MM:SS.mmm", a REL_TIME target (UPnP AVTransport, section 2.2.15).
@@ -376,7 +437,7 @@ static int wait_until_playing(struct follower *f) {
 		+ JOIN_PLAY_WAIT_MS * (G_USEC_PER_SEC / 1000);
 	do {
 		char *state, *current;
-		if (get_state(f, &state, &current) != 0) return 0;
+		if (get_state(f, &state, &current, NULL) != 0) return 0;
 		const int playing = strcmp(state, "PLAYING") == 0;
 		g_free(state);
 		g_free(current);
@@ -438,7 +499,7 @@ static void seek_to_master(struct follower *f) {
 // A follower that is idle while the master plays joins right away: the
 // master's item, Play, and (unless Seek reaches it anyway) the master's
 // position once it plays.
-static void join_late(struct follower *f) {
+static void join_late(struct follower *f, const char *why) {
 	g_mutex_lock(&mutex_);
 	char *uri = g_strdup(master_.uri);
 	char *meta = g_strdup(master_.meta);
@@ -448,8 +509,7 @@ static void join_late(struct follower *f) {
 	g_mutex_unlock(&mutex_);
 	if (uri == NULL || *uri == '\0') goto out;
 
-	Log_info("relay", "%s is idle while the master plays: it joins now",
-		 f->target->name);
+	Log_info("relay", "%s %s: it joins now", f->target->name, why);
 	join(f, uri, meta ? meta : "");
 	if (next_uri && *next_uri
 	    && counted(f, f->target->set_next_uri(f->target, next_uri,
@@ -494,11 +554,24 @@ static void realign_if_off(struct follower *f, const char *state,
 	seek_to_master(f);
 }
 
+// A follower that plays the master's item already, from before this relay
+// was restarted: in the group again, without sending it anything (a
+// realignment follows if it is off the master's position).
+static void adopt(struct follower *f, const char *current) {
+	Log_info("relay", "%s plays the master's item: in the group again",
+		 f->target->name);
+	f->joined = 1;
+	f->idle_checks = 0;
+	f->realigns = 0;
+	replace(&f->sent_uri, current);
+	replace(&f->sent_next_uri, NULL);
+}
+
 // Nothing to send for a while: is the follower still with the group, or
 // should it join?
 static void check(struct follower *f) {
-	char *state, *current;
-	if (get_state(f, &state, &current) != 0) return;
+	char *state, *current, *meta;
+	if (get_state(f, &state, &current, &meta) != 0) return;
 	// Commands are queued under mutex_, so this sees the master's state
 	// and the commands that bring it about together. With commands still
 	// queued, they decide (else a late join would repeat them).
@@ -543,13 +616,24 @@ static void check(struct follower *f) {
 		// longer matters. When its own music ends (or is stopped),
 		// it joins right away.
 		f->stopped_by_own = 0;
+		// Unless it is this relay's music after all: this relay was
+		// restarted and has forgotten what it sent ("Restarts" in
+		// upnp_relay.h).
+		if (master_plays && master_uri && *master_uri) {
+			if (upnp_relay_same_item(current, master_uri))
+				adopt(f, current);
+			else if (plays_ours(meta))
+				join_late(f, "plays what this relay sent it "
+					  "before");
+		}
 	} else if (master_plays && !f->stopped_by_own) {
-		join_late(f);
+		join_late(f, "is idle while the master plays");
 	}
 out:
 	g_free(master_uri);
 	g_free(state);
 	g_free(current);
+	g_free(meta);
 }
 
 static void handle(struct follower *f, const struct command *c) {
@@ -559,9 +643,7 @@ static void handle(struct follower *f, const struct command *c) {
 		handle_set_uri(f, c->a, c->b);
 		break;
 	case CMD_SET_NEXT:
-		if (f->joined
-		    && counted(f, t->set_next_uri(t, c->a, c->b),
-			       "SetNextAVTransportURI") == 0)
+		if (f->joined && send_uri(f, 1, c->a, c->b) == 0)
 			replace(&f->sent_next_uri, c->a);
 		break;
 	case CMD_PLAY:
