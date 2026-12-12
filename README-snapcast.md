@@ -163,6 +163,16 @@ together:
 Tested on the host with sessions: gstreamer-snapcast-rs host test 28 (2026-12-05,
 passed).
 
+**For relays outside gmrender** (gstreamer-snapcast-rs's `dlna-relay`, a control point
+that follows any renderer): the same flag is shown over UPnP. While
+`controls_are_shared()`, the AVTransport state variable `PlaybackStorageMedium` (in
+`GetMediaInfo` as `PlayMedium`, and evented in `LastChange` with the transport state)
+is the vendor-defined value `X-SNAPCAST-SESSION`, else `UNKNOWN` as before. The spec
+allows vendor-defined values there; other control points show or ignore it. A relay
+that sees it on the master and on a follower sends that follower neither Pause nor
+Seek. (Before, `GetMediaInfo` answered `PlayMedium` with `PossibleRecordStorageMedia`,
+an upstream bug, fixed on this branch.)
+
 ### Branches
 
 - **`aanno/fixes`** (this one): Snapcast sessions. **`aanno/relay`**: the relay, on

@@ -130,6 +130,13 @@ static const char *transport_stati[] = {
 	" vendor-defined ",
 	NULL
 };
+// PlaybackStorageMedium while Pause and Seek act on every room already
+// (output_controls_are_shared(): a Snapcast session; PoC). A vendor-defined
+// value, which the AVTransport spec allows there: a control point that relays
+// this renderer to others (gstreamer-snapcast-rs's dlna-relay) must then not
+// pass Pause and Seek on as well. Other control points show or ignore it.
+#define PLAY_MEDIUM_SHARED "X-SNAPCAST-SESSION"
+
 static const char *media[] = {
 	"UNKNOWN",
 	"DV",
@@ -163,6 +170,7 @@ static const char *media[] = {
 	"NETWORK",
 	"NONE",
 	"NOT_IMPLEMENTED",
+	PLAY_MEDIUM_SHARED,
 	" vendor-defined ",
 	NULL
 };
@@ -500,6 +508,9 @@ static void replace_current_uri_and_meta(const char *uri, const char *meta){
 
 static void change_transport_state(enum transport_state new_state) {
 	transport_state_ = new_state;
+	// Evented with the state: whether this item's Pause and Seek are shared.
+	replace_var(TRANSPORT_VAR_PLAY_MEDIUM,
+		    output_controls_are_shared() ? PLAY_MEDIUM_SHARED : "UNKNOWN");
 	assert(new_state >= TRANSPORT_STOPPED
 	       && new_state < TRANSPORT_NO_MEDIA_PRESENT);
 	if (!replace_var(TRANSPORT_VAR_TRANSPORT_STATE,
