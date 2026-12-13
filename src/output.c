@@ -156,6 +156,13 @@ void output_set_identity(const char *friendly_name, const char *uuid) {
 	}
 }
 
+char *output_shared_controls_medium(void) {
+	if (output_module && output_module->shared_controls_medium) {
+		return output_module->shared_controls_medium();
+	}
+	return NULL;
+}
+
 static gboolean output_can_play(const char *uri) {
 	return output_module->can_play_uri == NULL
 		|| output_module->can_play_uri(uri);

@@ -58,6 +58,19 @@ struct output_module {
 	// outputs that pass it on (e.g. to a source that names itself on a
 	// multiroom server). Called once, after init.
 	void (*set_identity)(const char *friendly_name, const char *uuid);
+
+	// Optional: do Pause, Play and Seek on this renderer act on every room
+	// that plays along with it right now? Usually not: each room plays its
+	// own copy of the media. But a stream that several rooms share and that
+	// is controlled in one place (e.g. a Snapcast session) pauses, resumes
+	// and seeks for all of them. A control point that passes this
+	// renderer's actions on to other renderers must then not forward Pause
+	// and Seek as well: they would act twice.
+	//
+	// Returns the value to report as PlaybackStorageMedium while they are
+	// shared (newly allocated), or NULL: not shared. A NULL function, as
+	// for most outputs: never shared.
+	char *(*shared_controls_medium)(void);
 };
 
 #endif

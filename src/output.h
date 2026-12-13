@@ -37,6 +37,9 @@ enum PlayFeedback {
 	// several rooms share was paused or resumed in another room.
 	PLAY_PAUSED,
 	PLAY_RESUMED,
+	// Whether Pause, Play and Seek are shared changed (see
+	// output_shared_controls_medium()).
+	PLAY_CONTROLS_CHANGED,
 };
 typedef void (*output_transition_cb_t)(enum PlayFeedback);
 
@@ -48,6 +51,10 @@ int output_init(const char *shortname);
 // The renderer's friendly name and UUID, for outputs that use them; call after
 // output_init().
 void output_set_identity(const char *friendly_name, const char *uuid);
+// While Pause, Play and Seek act on every room that plays along: the value to
+// report as PlaybackStorageMedium (free it with g_free()); else NULL. See
+// output_module.h.
+char *output_shared_controls_medium(void);
 int output_add_options(GOptionContext *ctx);
 void output_dump_modules(void);
 

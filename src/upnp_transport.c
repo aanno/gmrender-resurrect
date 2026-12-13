@@ -500,8 +500,19 @@ static void replace_current_uri_and_meta(const char *uri, const char *meta){
 	replace_var(TRANSPORT_VAR_CUR_TRACK_META, meta);
 }
 
+// PlaybackStorageMedium: the output's value while Pause, Play and Seek are
+// shared with other rooms (output_shared_controls_medium()), else UNKNOWN as
+// before. Evented, so a control point that relays this renderer to others can
+// tell that it must not forward Pause and Seek.
+static void update_play_medium(void) {
+	char *medium = output_shared_controls_medium();
+	replace_var(TRANSPORT_VAR_PLAY_MEDIUM, medium ? medium : "UNKNOWN");
+	g_free(medium);
+}
+
 static void change_transport_state(enum transport_state new_state) {
 	transport_state_ = new_state;
+	update_play_medium();  // evented with the state
 	assert(new_state >= TRANSPORT_STOPPED
 	       && new_state < TRANSPORT_NO_MEDIA_PRESENT);
 	if (!replace_var(TRANSPORT_VAR_TRANSPORT_STATE,
@@ -778,6 +789,7 @@ static void inform_play_transition_from_output(enum PlayFeedback fb) {
 		replace_current_uri_and_meta(av_uri, av_meta);
 		replace_var(TRANSPORT_VAR_NEXT_AV_URI, "");
 		replace_var(TRANSPORT_VAR_NEXT_AV_URI_META, "");
+		update_play_medium();  // a new item: not shared until it says so
 		break;
 	}
 
@@ -789,6 +801,10 @@ static void inform_play_transition_from_output(enum PlayFeedback fb) {
 	case PLAY_RESUMED:
 		if (transport_state_ == TRANSPORT_PAUSED_PLAYBACK)
 			change_transport_state(TRANSPORT_PLAYING);
+		break;
+
+	case PLAY_CONTROLS_CHANGED:
+		update_play_medium();
 		break;
 	}
 	service_unlock();

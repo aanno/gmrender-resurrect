@@ -50,6 +50,9 @@ int output_set_mute(int m) {
 	(void)m;
 	return 0;
 }
+char *output_shared_controls_medium(void) {
+	return NULL;
+}
 
 static void test_renderer_descriptor(void) {
 	struct upnp_device_descriptor *desc1 =

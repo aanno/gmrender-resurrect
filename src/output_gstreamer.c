@@ -148,6 +148,49 @@ static GstState get_current_player_state() {
 	return state;
 }
 
+// Whether Pause, Play and Seek on the playing item reach other rooms too, as
+// the source says with the element message "transport-controls" (fields
+// "shared", boolean, and the optional "playback-medium", the value to report
+// as PlaybackStorageMedium; the convention: gstreamer-snapcast-rs
+// docs/snapsrc-session-control.md, convention 5). NULL: not shared. Reset for
+// every new URI; read from libupnp's threads, hence the lock.
+static GMutex shared_medium_lock_;
+static char *shared_medium_ = NULL;
+
+// Returns whether it changed.
+static gboolean set_shared_medium(const char *medium) {
+	g_mutex_lock(&shared_medium_lock_);
+	gboolean changed = g_strcmp0(shared_medium_, medium) != 0;
+	if (changed) {
+		g_free(shared_medium_);
+		shared_medium_ = g_strdup(medium);
+	}
+	g_mutex_unlock(&shared_medium_lock_);
+	return changed;
+}
+
+static char *output_gstreamer_shared_controls_medium(void) {
+	g_mutex_lock(&shared_medium_lock_);
+	char *medium = g_strdup(shared_medium_);
+	g_mutex_unlock(&shared_medium_lock_);
+	return medium;
+}
+
+static void on_transport_controls(const GstStructure *s, const char *src) {
+	gboolean shared = FALSE;
+	gst_structure_get_boolean(s, "shared", &shared);
+	const char *medium = gst_structure_get_string(s, "playback-medium");
+	if (shared && (medium == NULL || *medium == '\0'))
+		medium = "NETWORK";
+	if (shared)
+		Log_info("gstreamer", "%s: transport controls shared, "
+			 "PlaybackStorageMedium %s", src, medium);
+	else
+		Log_info("gstreamer", "%s: transport controls not shared", src);
+	if (set_shared_medium(shared ? medium : NULL) && play_trans_callback_)
+		play_trans_callback_(PLAY_CONTROLS_CHANGED);
+}
+
 static int output_gstreamer_play(output_transition_cb_t callback) {
 	play_trans_callback_ = callback;
 	if (get_current_player_state() != GST_STATE_PAUSED) {
@@ -157,6 +200,7 @@ static int output_gstreamer_play(output_transition_cb_t callback) {
 			// Error, but continue; can't get worse :)
 		}
 		g_object_set(G_OBJECT(player_), "uri", gsuri_, NULL);
+		set_shared_medium(NULL);  // until the new source says so
 	}
 	if (gst_element_set_state(player_, GST_STATE_PLAYING) ==
 	    GST_STATE_CHANGE_FAILURE) {
@@ -331,6 +375,7 @@ static gboolean my_bus_callback(GstBus * bus, GstMessage * msg,
 			gs_next_uri_ = NULL;
 			gst_element_set_state(player_, GST_STATE_READY);
 			g_object_set(G_OBJECT(player_), "uri", gsuri_, NULL);
+			set_shared_medium(NULL);
 			gst_element_set_state(player_, GST_STATE_PLAYING);
 			if (play_trans_callback_) {
 				play_trans_callback_(PLAY_STARTED_NEXT_STREAM);
@@ -384,6 +429,13 @@ static gboolean my_bus_callback(GstBus * bus, GstMessage * msg,
 				meta_update_callback_(&song_meta_);
 			}
 		}
+		break;
+	}
+
+	case GST_MESSAGE_ELEMENT: {
+		const GstStructure *s = gst_message_get_structure(msg);
+		if (s && gst_structure_has_name(s, "transport-controls"))
+			on_transport_controls(s, msgSrcName);
 		break;
 	}
 
@@ -552,6 +604,7 @@ static void prepare_next_stream(GstElement *obj, gpointer userdata) {
 	gs_next_uri_ = NULL;
 	if (gsuri_ != NULL) {
 		g_object_set(G_OBJECT(player_), "uri", gsuri_, NULL);
+		set_shared_medium(NULL);  // evented with the next stream
 		if (play_trans_callback_) {
 			// TODO(hzeller): can we figure out when we _actually_
 			// start playing this ? there are probably a couple
@@ -733,4 +786,5 @@ struct output_module gstreamer_output = {
 
 	.can_play_uri = output_gstreamer_can_play_uri,
 	.set_identity = output_gstreamer_set_identity,
+	.shared_controls_medium = output_gstreamer_shared_controls_medium,
 };

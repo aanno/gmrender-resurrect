@@ -57,6 +57,10 @@ int output_get_position(gint64 *track_dur, gint64 *track_pos) {
 	return 0;
 }
 
+char *output_shared_controls_medium(void) {
+	return NULL;
+}
+
 static void transport_var_listener(void *userdata, int var_num,
 				   const char *var_name, const char *old_val,
 				   const char *new_val) {
