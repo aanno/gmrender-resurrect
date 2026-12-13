@@ -33,6 +33,9 @@ int output_set_mute(int value) {
 	last_output_mute = value;
 	return 0;
 }
+void output_set_volume_callback(output_volume_cb_t callback) {
+	(void)callback;
+}
 
 static int invoke_action_xml(struct service *srv, const char *action_name,
 			     const char *xml, char **out_response_xml) {

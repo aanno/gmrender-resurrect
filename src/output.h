@@ -53,6 +53,12 @@ typedef void (*output_update_meta_cb_t)(const struct SongMetaData *);
 // point: it shows it, sets it and plays it.
 typedef void (*output_redirect_cb_t)(const char *uri);
 
+// The output's volume (an amplitude fraction, as output_set_volume() takes it)
+// or mute changed by itself: another program changed it (a desktop mixer), or
+// an element that keeps it in sync elsewhere (a multiroom source following its
+// group). The controlling layer shows it to its control points.
+typedef void (*output_volume_cb_t)(float fraction, int mute);
+
 int output_init(const char *shortname);
 // The renderer's friendly name and UUID, for outputs that use them; call after
 // output_init().
@@ -64,6 +70,10 @@ char *output_shared_controls_medium(void);
 // The controlling layer's callback for redirects, and the call for output modules.
 void output_set_redirect_callback(output_redirect_cb_t callback);
 void output_redirect(const char *uri);
+// The controlling layer's callback for volume changes, and the call for output
+// modules. Changes by output_set_volume()/output_set_mute() may come back.
+void output_set_volume_callback(output_volume_cb_t callback);
+void output_volume_changed(float fraction, int mute);
 int output_add_options(GOptionContext *ctx);
 void output_dump_modules(void);
 

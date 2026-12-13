@@ -56,6 +56,9 @@ char *output_shared_controls_medium(void) {
 void output_set_redirect_callback(output_redirect_cb_t callback) {
 	(void)callback;
 }
+void output_set_volume_callback(output_volume_cb_t callback) {
+	(void)callback;
+}
 
 static void test_renderer_descriptor(void) {
 	struct upnp_device_descriptor *desc1 =

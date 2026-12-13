@@ -168,6 +168,18 @@ void output_redirect(const char *uri) {
 	}
 }
 
+static output_volume_cb_t volume_cb_ = NULL;
+
+void output_set_volume_callback(output_volume_cb_t callback) {
+	volume_cb_ = callback;
+}
+
+void output_volume_changed(float fraction, int mute) {
+	if (volume_cb_) {
+		volume_cb_(fraction, mute);
+	}
+}
+
 char *output_shared_controls_medium(void) {
 	if (output_module && output_module->shared_controls_medium) {
 		return output_module->shared_controls_medium();

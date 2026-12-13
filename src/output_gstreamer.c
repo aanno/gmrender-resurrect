@@ -667,6 +667,31 @@ static void output_gstreamer_set_identity(const char *friendly_name,
 #endif
 }
 
+// playbin's volume or mute changed (notify, any thread). Also by itself: the
+// sink's stream volume in a sound server's mixer (pulsesink), or a multiroom
+// source keeping it in sync with its group (snapsrc). One report per main loop
+// turn, with the values then current.
+static gint volume_report_pending_ = 0;
+
+static gboolean report_volume(gpointer unused) {
+	(void)unused;
+	g_atomic_int_set(&volume_report_pending_, 0);
+	gdouble volume = 1.0;
+	gboolean mute = FALSE;
+	g_object_get(G_OBJECT(player_), "volume", &volume, "mute", &mute, NULL);
+	output_volume_changed((float) volume, mute);
+	return G_SOURCE_REMOVE;
+}
+
+static void on_volume_notify(GObject *object, GParamSpec *pspec,
+			     gpointer unused) {
+	(void)object;
+	(void)pspec;
+	(void)unused;
+	if (g_atomic_int_compare_and_exchange(&volume_report_pending_, 0, 1))
+		g_idle_add(report_volume, NULL);
+}
+
 static int output_gstreamer_init(void)
 {
 	GstBus *bus;
@@ -687,6 +712,10 @@ static int output_gstreamer_init(void)
 			  player_element_name);
 		return 1;
 	}
+	g_signal_connect(player_, "notify::volume",
+			 G_CALLBACK(on_volume_notify), NULL);
+	g_signal_connect(player_, "notify::mute",
+			 G_CALLBACK(on_volume_notify), NULL);
 
         /* set buffer size */
         if (buffer_duration > 0) {

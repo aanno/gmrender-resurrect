@@ -581,11 +581,13 @@ static int volume_decibel_to_level(float decibel) {
 	if (decibel < vol_min_db) return volume_range.min;
 	if (decibel > vol_max_db) return volume_range.max;
 	if (decibel < vol_mid_db) {
-		return (decibel - vol_min_db) * vol_mid_point / (vol_mid_db - vol_min_db);
+		// Rounded: a level's own decibel must give the level back, also
+		// after the round trip through the output's fraction.
+		return (decibel - vol_min_db) * vol_mid_point / (vol_mid_db - vol_min_db) + 0.5f;
 	}
 	else {
 		const int range = volume_range.max - vol_mid_point;
-		return (decibel - vol_mid_db) * range / (vol_max_db - vol_mid_db) + vol_mid_point;
+		return (decibel - vol_mid_db) * range / (vol_max_db - vol_mid_db) + vol_mid_point + 0.5f;
 	}
 }
 
@@ -785,6 +787,17 @@ struct service *upnp_control_get_service(void) {
 	return &control_service_;
 }
 
+// The output's volume or mute changed by itself (output.h): the variables
+// follow, and LastChange tells the control points. Our own SetVolume comes back
+// here as well; it gives the same level, so nothing changes.
+static void volume_changed_by_output(float fraction, int mute) {
+	service_lock();
+	change_volume_decibel(fraction > 0 ? 20 * log(fraction) / log(10)
+				       : vol_min_db - 1);
+	replace_var(CONTROL_VAR_MUTE, mute ? "1" : "0");
+	service_unlock();
+}
+
 void upnp_control_init(struct upnp_device *device) {
 	struct service *service = upnp_control_get_service();
 
@@ -810,6 +823,7 @@ void upnp_control_init(struct upnp_device *device) {
 					   CONTROL_VAR_AAT_INSTANCE_ID);
 	UPnPLastChangeCollector_add_ignore(service->last_change,
 					   CONTROL_VAR_AAT_PRESET_NAME);
+	output_set_volume_callback(volume_changed_by_output);
 }
 
 void upnp_control_register_variable_listener(variable_change_listener_t cb,
