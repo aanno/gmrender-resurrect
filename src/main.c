@@ -95,6 +95,16 @@ static gboolean add_representation(const gchar *option_name,
 	return representation_add(value, error);
 }
 
+// --snapcast-sessions: a shorthand for --representation audio/x-snapcast-tcp.
+static gboolean add_snapcast_sessions(const gchar *option_name,
+				      const gchar *value, gpointer data,
+				      GError **error) {
+	(void)option_name;
+	(void)value;
+	(void)data;
+	return representation_add("audio/x-snapcast-tcp", error);
+}
+
 /* Generic GMediaRender options */
 static GOptionEntry option_entries[] = {
 	{ "version", 0, 0, G_OPTION_ARG_NONE, &show_version,
@@ -123,6 +133,12 @@ static GOptionEntry option_entries[] = {
 	  "Ask the media server for this representation of an item (a MIME "
 		"type, optionally with ;q=); if it offers one, play the URI it "
 		"answers with instead of the item. Repeatable.", "MIME-TYPE" },
+	{ "snapcast-sessions", 0, G_OPTION_FLAG_NO_ARG, G_OPTION_ARG_CALLBACK,
+	  add_snapcast_sessions,
+	  "Play the media server's Snapcast session of an item, if it offers "
+		"one, so that every room playing it plays in sync (needs "
+		"GStreamer's snapsrc). Short for --representation "
+		"audio/x-snapcast-tcp.", NULL },
 	{ "logfile", 0, 0, G_OPTION_ARG_STRING, &log_file,
 	  "Debug log filename. Use 'stdout' or 'stderr' to log to console.", NULL },
 	{ "list-outputs", 0, 0, G_OPTION_ARG_NONE, &show_outputs,
