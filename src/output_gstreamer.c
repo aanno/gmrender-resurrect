@@ -549,6 +549,34 @@ static int output_gstreamer_can_play_uri(const char *uri) {
 	return supported;
 }
 
+// The renderer's identity as a GstContext of type "renderer-identity" (fields
+// "name" and "id") on playbin, which passes it on to the elements it creates.
+// A source that plays a multiroom stream may ask for it (need-context) to name
+// itself on the group's server; the Snapcast source (snapsrc,
+// gstreamer-snapcast-rs) does, so that the server's controllers show the
+// friendly name, and rooms on one host keep their own name and volume there.
+// Persistent: it stays through every state change of the player.
+static void output_gstreamer_set_identity(const char *friendly_name,
+					  const char *uuid) {
+#if GST_CHECK_VERSION(1,2,0)
+	if (player_ == NULL)
+		return;
+	GstContext *context = gst_context_new("renderer-identity", TRUE);
+	GstStructure *s = gst_context_writable_structure(context);
+	gst_structure_set(s,
+			  "name", G_TYPE_STRING, friendly_name ? friendly_name : "",
+			  "id", G_TYPE_STRING, uuid ? uuid : "",
+			  NULL);
+	gst_element_set_context(player_, context);
+	gst_context_unref(context);
+	Log_info("gstreamer", "Renderer identity for sources: '%s', %s",
+		 friendly_name ? friendly_name : "", uuid ? uuid : "");
+#else
+	(void)friendly_name;
+	(void)uuid;
+#endif
+}
+
 static int output_gstreamer_init(void)
 {
 	GstBus *bus;
@@ -682,4 +710,5 @@ struct output_module gstreamer_output = {
 	.set_mute  = output_gstreamer_set_mute,
 
 	.can_play_uri = output_gstreamer_can_play_uri,
+	.set_identity = output_gstreamer_set_identity,
 };

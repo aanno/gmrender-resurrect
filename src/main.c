@@ -311,6 +311,7 @@ int main(int argc, char **argv)
 			  "ERROR: Failed to initialize Output subsystem");
 		return EXIT_FAILURE;
 	}
+	output_set_identity(friendly_name, uuid);
 
 	struct upnp_device *device;
 	if (listen_port != 0 &&

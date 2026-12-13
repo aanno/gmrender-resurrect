@@ -150,6 +150,12 @@ int output_add_options(GOptionContext *ctx)
 	return 0;
 }
 
+void output_set_identity(const char *friendly_name, const char *uuid) {
+	if (output_module && output_module->set_identity) {
+		output_module->set_identity(friendly_name, uuid);
+	}
+}
+
 static gboolean output_can_play(const char *uri) {
 	return output_module->can_play_uri == NULL
 		|| output_module->can_play_uri(uri);

@@ -53,6 +53,11 @@ struct output_module {
 	// Asked before a representation offered by the media server replaces
 	// the controller's URL (representation.h). NULL: any URI is tried.
 	int (*can_play_uri)(const char *uri);
+
+	// Optional: the renderer's identity, its friendly name and UUID, for
+	// outputs that pass it on (e.g. to a source that names itself on a
+	// multiroom server). Called once, after init.
+	void (*set_identity)(const char *friendly_name, const char *uuid);
 };
 
 #endif

@@ -40,6 +40,9 @@ typedef void (*output_transition_cb_t)(enum PlayFeedback);
 typedef void (*output_update_meta_cb_t)(const struct SongMetaData *);
 
 int output_init(const char *shortname);
+// The renderer's friendly name and UUID, for outputs that use them; call after
+// output_init().
+void output_set_identity(const char *friendly_name, const char *uuid);
 int output_add_options(GOptionContext *ctx);
 void output_dump_modules(void);
 
