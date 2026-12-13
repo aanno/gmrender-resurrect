@@ -141,6 +141,25 @@ struct track_time_info {
 };
 static struct track_time_info last_known_time_ = {0, 0};
 
+// A seek that came while the stream was starting (-1: none). Until data flows,
+// playbin's decodebin hasn't linked the source to the sink yet, so a seek
+// fails there; a control point that seeks right after Play (e.g. BubbleUPnP
+// resuming an item) would lose it, while the transport already shows the
+// target. Kept and tried again every 100 ms (seek_pending()), up to 3 s; a
+// new track or Stop drops it. Not at GST_MESSAGE_STREAM_START: with a live
+// source (snapsrc), a seek still failed there; the 4th try (~400 ms) worked.
+static gint64 pending_seek_nanos_ = -1;
+static guint pending_seek_timer_ = 0;     // its retry timer, 0: none
+static guint pending_seek_tries_ = 0;
+
+static void drop_pending_seek(void) {
+	pending_seek_nanos_ = -1;
+	if (pending_seek_timer_ != 0) {
+		g_source_remove(pending_seek_timer_);
+		pending_seek_timer_ = 0;
+	}
+}
+
 static GstState get_current_player_state() {
 	GstState state = GST_STATE_PLAYING;
 	GstState pending = GST_STATE_NULL;
@@ -298,6 +317,7 @@ static void pipewire_titles_apply(void) {
 // Before playbin gets a new URI: down to READY, or with the stopgap on, to
 // NULL with the new title in place (see above).
 static GstStateChangeReturn reset_for_new_track(void) {
+	drop_pending_seek();
 	if (pw_sink_ == NULL)
 		return gst_element_set_state(player_, GST_STATE_READY);
 	GstStateChangeReturn result = gst_element_set_state(player_, GST_STATE_NULL);
@@ -359,6 +379,7 @@ static int output_gstreamer_play(output_transition_cb_t callback) {
 }
 
 static int output_gstreamer_stop(void) {
+	drop_pending_seek();
 	if (gst_element_set_state(player_, GST_STATE_READY) ==
 	    GST_STATE_CHANGE_FAILURE) {
 		return -1;
@@ -376,13 +397,53 @@ static int output_gstreamer_pause(void) {
 	}
 }
 
+// Tries the kept seek every 100 ms, up to 3 s.
+static gboolean seek_pending(gpointer unused) {
+	(void)unused;
+	gint64 position = pending_seek_nanos_;
+	pending_seek_tries_++;
+	if (gst_element_seek_simple(player_, GST_FORMAT_TIME,
+				    GST_SEEK_FLAG_FLUSH, position)) {
+		Log_info("gstreamer", "The kept seek to %" GST_TIME_FORMAT
+			 " done (try %u)", GST_TIME_ARGS(position),
+			 pending_seek_tries_);
+		pending_seek_nanos_ = -1;
+		pending_seek_timer_ = 0;
+		return G_SOURCE_REMOVE;
+	}
+	if (pending_seek_tries_ >= 30) {
+		Log_error("gstreamer", "The kept seek to %" GST_TIME_FORMAT
+			  " failed %u times: dropped", GST_TIME_ARGS(position),
+			  pending_seek_tries_);
+		pending_seek_nanos_ = -1;
+		pending_seek_timer_ = 0;
+		return G_SOURCE_REMOVE;
+	}
+	return G_SOURCE_CONTINUE;
+}
+
 static int output_gstreamer_seek(gint64 position_nanos) {
 	if (gst_element_seek_simple(player_, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH,
 								position_nanos)) {
+		drop_pending_seek();
 		return 0;
-	} else {
-		return -1;
 	}
+	// Starting (asked to play, no data yet): keep it and try again.
+	GstState state = GST_STATE_NULL;
+	GstState pending = GST_STATE_VOID_PENDING;
+	gst_element_get_state(player_, &state, &pending, 0);
+	if (state == GST_STATE_PLAYING || pending == GST_STATE_PLAYING) {
+		Log_info("gstreamer", "Seek to %" GST_TIME_FORMAT
+			 " before the stream started: kept, tried again",
+			 GST_TIME_ARGS(position_nanos));
+		pending_seek_nanos_ = position_nanos;
+		pending_seek_tries_ = 0;
+		if (pending_seek_timer_ == 0)
+			pending_seek_timer_ =
+				g_timeout_add(100, seek_pending, NULL);
+		return 0;
+	}
+	return -1;
 }
 
 static void output_gstreamer_set_next_uri(const char *uri) {
