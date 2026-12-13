@@ -41,6 +41,7 @@
 #include <pthread.h>
 #include <upnp.h>
 
+#include "logging.h"
 #include "output.h"
 #include "song-meta-data.h"
 #include "upnp_device.h"
@@ -561,6 +562,28 @@ static void update_meta_from_stream(const struct SongMetaData *meta) {
 	free(didl);
 }
 
+static void inform_play_transition_from_output(enum PlayFeedback fb);
+
+// Callback from the output: it was redirected to another item (e.g. a
+// multiroom group moved to another stream). Like SetAVTransportURI and Play
+// from a control point: the URI is shown (its metadata comes from the
+// stream's tags), set, which runs the representation negotiation again, and
+// played. A paused output is stopped first: Play would resume the old item.
+static void redirected_by_output(const char *uri) {
+	Log_info("transport", "Redirected to %s", uri);
+	service_lock();
+	replace_transport_uri_and_meta(uri, "");
+	replace_current_uri_and_meta(uri, "");
+	output_set_uri(uri, update_meta_from_stream);  // restarts if playing
+	if (transport_state_ != TRANSPORT_PLAYING) {
+		if (transport_state_ == TRANSPORT_PAUSED_PLAYBACK)
+			output_stop();
+		if (output_play(&inform_play_transition_from_output) == 0)
+			change_transport_state(TRANSPORT_PLAYING);
+	}
+	service_unlock();
+}
+
 /* UPnP action handlers */
 
 static int set_avtransport_uri(struct action_event *event)
@@ -1054,6 +1077,8 @@ void upnp_transport_init(struct upnp_device *device) {
 					   TRANSPORT_VAR_REL_CTR_POS);
 	UPnPLastChangeCollector_add_ignore(service->last_change,
 					   TRANSPORT_VAR_ABS_CTR_POS);
+
+	output_set_redirect_callback(redirected_by_output);
 
 	pthread_t thread;
 	pthread_create(&thread, NULL, thread_update_track_time, NULL);

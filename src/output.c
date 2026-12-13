@@ -156,6 +156,18 @@ void output_set_identity(const char *friendly_name, const char *uuid) {
 	}
 }
 
+static output_redirect_cb_t redirect_cb_ = NULL;
+
+void output_set_redirect_callback(output_redirect_cb_t callback) {
+	redirect_cb_ = callback;
+}
+
+void output_redirect(const char *uri) {
+	if (redirect_cb_ && uri && *uri) {
+		redirect_cb_(uri);
+	}
+}
+
 char *output_shared_controls_medium(void) {
 	if (output_module && output_module->shared_controls_medium) {
 		return output_module->shared_controls_medium();

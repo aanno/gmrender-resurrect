@@ -439,6 +439,21 @@ static gboolean my_bus_callback(GstBus * bus, GstMessage * msg,
 		break;
 	}
 
+	case GST_MESSAGE_REDIRECT: {
+		// An element says the stream continues elsewhere, e.g. a source
+		// whose multiroom group was moved to another stream: the new item's
+		// URL. Handled like a new item from the control point (output.h).
+		const gchar *location = NULL;
+		if (gst_message_get_num_redirect_entries(msg) > 0)
+			gst_message_parse_redirect_entry(msg, 0, &location,
+							 NULL, NULL);
+		Log_info("gstreamer", "%s redirects to %s", msgSrcName,
+			 location ? location : "(nothing)");
+		if (location)
+			output_redirect(location);
+		break;
+	}
+
 	case GST_MESSAGE_REQUEST_STATE: {
 		// An element asks for a state (GStreamer: "the application should
 		// set the requested state"), e.g. a source playing a stream that

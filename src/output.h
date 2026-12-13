@@ -47,6 +47,12 @@ typedef void (*output_transition_cb_t)(enum PlayFeedback);
 // callback with changes we send back to the controlling layer.
 typedef void (*output_update_meta_cb_t)(const struct SongMetaData *);
 
+// The output was redirected to another item by itself (GStreamer: an element
+// posted a redirect, e.g. a source whose multiroom group was moved to another
+// stream). The controlling layer treats uri like a new item from its control
+// point: it shows it, sets it and plays it.
+typedef void (*output_redirect_cb_t)(const char *uri);
+
 int output_init(const char *shortname);
 // The renderer's friendly name and UUID, for outputs that use them; call after
 // output_init().
@@ -55,6 +61,9 @@ void output_set_identity(const char *friendly_name, const char *uuid);
 // report as PlaybackStorageMedium (free it with g_free()); else NULL. See
 // output_module.h.
 char *output_shared_controls_medium(void);
+// The controlling layer's callback for redirects, and the call for output modules.
+void output_set_redirect_callback(output_redirect_cb_t callback);
+void output_redirect(const char *uri);
 int output_add_options(GOptionContext *ctx);
 void output_dump_modules(void);
 

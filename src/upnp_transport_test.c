@@ -60,6 +60,9 @@ int output_get_position(gint64 *track_dur, gint64 *track_pos) {
 char *output_shared_controls_medium(void) {
 	return NULL;
 }
+void output_set_redirect_callback(output_redirect_cb_t callback) {
+	(void)callback;
+}
 
 static void transport_var_listener(void *userdata, int var_num,
 				   const char *var_name, const char *old_val,

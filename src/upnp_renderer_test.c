@@ -53,6 +53,9 @@ int output_set_mute(int m) {
 char *output_shared_controls_medium(void) {
 	return NULL;
 }
+void output_set_redirect_callback(output_redirect_cb_t callback) {
+	(void)callback;
+}
 
 static void test_renderer_descriptor(void) {
 	struct upnp_device_descriptor *desc1 =
