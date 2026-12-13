@@ -59,6 +59,12 @@ void output_set_redirect_callback(output_redirect_cb_t callback) {
 void output_set_volume_callback(output_volume_cb_t callback) {
 	(void)callback;
 }
+void output_set_uri_meta(const char *didl) {
+	(void)didl;
+}
+void output_set_next_uri_meta(const char *didl) {
+	(void)didl;
+}
 
 static void test_renderer_descriptor(void) {
 	struct upnp_device_descriptor *desc1 =

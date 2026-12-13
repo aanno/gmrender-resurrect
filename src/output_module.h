@@ -71,6 +71,12 @@ struct output_module {
 	// shared (newly allocated), or NULL: not shared. A NULL function, as
 	// for most outputs: never shared.
 	char *(*shared_controls_medium)(void);
+
+	// Optional: the controller's metadata (from the DIDL) for the URI set
+	// next by set_uri / set_next_uri; called before them. Fields may be NULL.
+	// (PoC: for the pipewiresink titles stopgap in output_gstreamer.c.)
+	void (*set_uri_meta)(const struct SongMetaData *meta);
+	void (*set_next_uri_meta)(const struct SongMetaData *meta);
 };
 
 #endif

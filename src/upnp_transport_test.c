@@ -63,6 +63,12 @@ char *output_shared_controls_medium(void) {
 void output_set_redirect_callback(output_redirect_cb_t callback) {
 	(void)callback;
 }
+void output_set_uri_meta(const char *didl) {
+	(void)didl;
+}
+void output_set_next_uri_meta(const char *didl) {
+	(void)didl;
+}
 
 static void transport_var_listener(void *userdata, int var_num,
 				   const char *var_name, const char *old_val,
