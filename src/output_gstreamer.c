@@ -387,6 +387,28 @@ static gboolean my_bus_callback(GstBus * bus, GstMessage * msg,
 		break;
 	}
 
+	case GST_MESSAGE_REQUEST_STATE: {
+		// An element asks for a state (GStreamer: "the application should
+		// set the requested state"), e.g. a source playing a stream that
+		// several rooms share, which another room paused or resumed. The
+		// transport shows it, so control points see what plays.
+		GstState state;
+		gst_message_parse_request_state(msg, &state);
+		if (state != GST_STATE_PAUSED && state != GST_STATE_PLAYING) {
+			Log_info("gstreamer", "%s requests state %s: ignored",
+				 msgSrcName, gst_element_state_get_name(state));
+			break;
+		}
+		Log_info("gstreamer", "%s requests state %s", msgSrcName,
+			 gst_element_state_get_name(state));
+		gst_element_set_state(player_, state);
+		if (play_trans_callback_) {
+			play_trans_callback_(state == GST_STATE_PAUSED
+					     ? PLAY_PAUSED : PLAY_RESUMED);
+		}
+		break;
+	}
+
 	case GST_MESSAGE_BUFFERING:
         {
                 if (buffer_duration <= 0.0) break;  /* nothing to buffer */

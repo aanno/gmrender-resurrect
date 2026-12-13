@@ -32,6 +32,11 @@
 enum PlayFeedback {
 	PLAY_STOPPED,
 	PLAY_STARTED_NEXT_STREAM,
+	// The output paused or resumed by itself: something in it asked for
+	// that (GStreamer: an element posted request-state), e.g. a stream that
+	// several rooms share was paused or resumed in another room.
+	PLAY_PAUSED,
+	PLAY_RESUMED,
 };
 typedef void (*output_transition_cb_t)(enum PlayFeedback);
 
