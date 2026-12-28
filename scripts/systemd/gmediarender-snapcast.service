@@ -1,0 +1,33 @@
+[Unit]
+Description=GMediaRender UPnP/DLNA renderer with Snapcast sessions
+After=pipewire-pulse.service pipewire.service pulseaudio.service
+Documentation=man:gmediarender
+
+[Service]
+# A user service, unlike gmediarender.service: GStreamer finds the snapsrc plugin
+# in the user's plugin directory (~/.local/share/gstreamer-1.0/plugins), and
+# pulsesink reaches the user's sound server.
+
+# Identity: the name shown in UPnP controllers, and a UUID that stays the same
+# across restarts (%m: this machine's ID). A second renderer on the same machine
+# needs another UUID.
+Environment="UPNP_DEVICE_NAME=gmediarender on %H"
+Environment=UPNP_UUID=%m
+
+# Audio: a GStreamer sink description. A specific sink of the sound server
+# (pactl list short sinks), e.g.
+#   Environment="GS_AUDIOPIPE=pulsesink device=alsa_output.pci-0000_00_03.0.hdmi-stereo"
+Environment=GS_AUDIOPIPE=pulsesink
+
+# snapsrc's messages in the journal (GStreamer debug levels 1-7).
+Environment=GST_DEBUG=snapsrc:4
+Environment=GST_DEBUG_NO_COLOR=1
+
+# Inside an argument, systemd expands only the ${VAR} form, not $VAR.
+ExecStart=/usr/bin/gmediarender --logfile=stdout -f "${UPNP_DEVICE_NAME}" -u "${UPNP_UUID}" --snapcast-sessions --gstout-audiopipe "${GS_AUDIOPIPE}"
+
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
