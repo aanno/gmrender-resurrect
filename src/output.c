@@ -187,9 +187,13 @@ char *output_shared_controls_medium(void) {
 	return NULL;
 }
 
-static gboolean output_can_play(const char *uri) {
+int output_can_play_uri(const char *uri) {
 	return output_module->can_play_uri == NULL
 		|| output_module->can_play_uri(uri);
+}
+
+static gboolean output_can_play(const char *uri) {
+	return output_can_play_uri(uri);
 }
 
 // A representation the media server offers for uri replaces it

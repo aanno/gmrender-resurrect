@@ -79,6 +79,10 @@ void output_dump_modules(void);
 
 int output_loop(void);
 
+// Whether the output can play uri (its scheme), after output_init(). Without
+// the module's can_play_uri hook: yes.
+int output_can_play_uri(const char *uri);
+
 void output_set_uri(const char *uri, output_update_meta_cb_t meta_info);
 void output_set_next_uri(const char *uri);
 // The controller's DIDL metadata for the URI about to be set (call before

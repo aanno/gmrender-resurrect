@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <sysexits.h>
 #include <unistd.h>
 
 #ifndef HAVE_LIBUPNP
@@ -137,7 +138,8 @@ static GOptionEntry option_entries[] = {
 	  add_snapcast_sessions,
 	  "Play the media server's Snapcast session of an item, if it offers "
 		"one, so that every room playing it plays in sync (needs "
-		"GStreamer's snapsrc). Short for --representation "
+		"GStreamer's snapsrc; without it, gmediarender exits at "
+		"startup with status 78). Short for --representation "
 		"audio/x-snapcast-tcp.", NULL },
 	{ "logfile", 0, 0, G_OPTION_ARG_STRING, &log_file,
 	  "Debug log filename. Use 'stdout' or 'stderr' to log to console.", NULL },
@@ -153,6 +155,24 @@ static GOptionEntry option_entries[] = {
 	  "Dump A/V Transport service description XML and exit.", NULL },
 	{ NULL }
 };
+
+// Snapcast sessions (--snapcast-sessions, or --representation
+// audio/x-snapcast-tcp) need an output that plays snapcast-tcp:// URIs:
+// GStreamer's snapsrc. Without it, every session would silently fall back to
+// the media file, so this is checked once output_init() is done. FALSE (after
+// logging why): exit with EX_CONFIG, which a systemd unit can keep from
+// restarting (RestartPreventExitStatus=78). Fork only (gstreamer-snapcast-rs).
+static gboolean check_snapcast_sessions(void) {
+	if (!representation_is_wanted("audio/x-snapcast-tcp")
+	    || output_can_play_uri("snapcast-tcp://localhost/default")) {
+		return TRUE;
+	}
+	Log_error("main", "Snapcast sessions are on, but the output can't play "
+		  "snapcast-tcp:// URIs. Install GStreamer's snapsrc (from "
+		  "gstreamer-snapcast-rs) where this user's GStreamer finds it; "
+		  "check with 'gst-inspect-1.0 snapsrc'.");
+	return FALSE;
+}
 
 // Fill buffer with version information. Returns pointer to beginning of string.
 static const char *GetVersionInfo(char *buffer, size_t len) {
@@ -328,6 +348,9 @@ int main(int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 	output_set_identity(friendly_name, uuid);
+	if (!check_snapcast_sessions()) {
+		return EX_CONFIG;
+	}
 
 	struct upnp_device *device;
 	if (listen_port != 0 &&

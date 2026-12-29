@@ -42,5 +42,8 @@ the audio sink in its `Environment=` lines, or override them with
     systemctl --user enable --now gmediarender-snapcast
     journalctl --user -u gmediarender-snapcast -f
 
-`gst-inspect-1.0 snapsrc` as that user shows whether the plugin is found. To keep
+`gst-inspect-1.0 snapsrc` as that user shows whether the plugin is found. Without
+it, gmediarender logs an error at startup and exits with status 78 (`EX_CONFIG`),
+which the unit doesn't restart (`RestartPreventExitStatus=78`); `systemctl --user
+status gmediarender-snapcast` then shows the service as failed. To keep
 the renderer running while nobody is logged in: `loginctl enable-linger`.
