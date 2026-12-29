@@ -28,7 +28,7 @@ hosts the configuration of the renderer.
 
 A systemd **user** service that plays Snapcast sessions (`--snapcast-sessions`):
 rooms that play the same item from a media server with Snapcast sessions (the dms
-fork) play it in sync. It needs the `snapsrc` GStreamer plugin of
+fork) play it in sync (`README-snapcast.md` in the top directory). It needs the `snapsrc` GStreamer plugin of
 [gstreamer-snapcast-rs](https://github.com/aanno/gstreamer-snapcast-rs), installed
 for the same user (`make install` there, or its release tarball's `install.sh`). As a
 user service it finds that plugin and the user's sound server, which the
